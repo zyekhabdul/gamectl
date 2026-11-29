@@ -5129,6 +5129,203 @@ PY
 }
 run_test "Epic ScreamAPI Provisioner, Anti-Cheat Hard-Stop, Overrides & Revert (WP43D)" test_wp43d_epic_screamapi_contract
 
+# Test 53: Unified Live Download Telemetry Collector (Steam IDLE vs RUNNING & Standalone PID)
+test_unified_live_download_telemetry_contract() {
+    local t_dir
+    t_dir=$(mktemp -d "${TMPDIR:-/tmp}/gamectl_dl_telemetry_XXXXXX")
+    mkdir -p "$t_dir/home/.config/gamectl" "$t_dir/steam/steamapps" "$t_dir/runtime"
+    (
+        local live_pid=""
+        cleanup_dl_test() {
+            [ -n "$live_pid" ] && kill -9 "$live_pid" 2>/dev/null || true
+            wait "$live_pid" 2>/dev/null || true
+            rm -rf "$t_dir"
+        }
+        trap cleanup_dl_test EXIT
+
+        export HOME="$t_dir/home" XDG_CONFIG_HOME="$t_dir/home/.config" XDG_RUNTIME_DIR="$t_dir/runtime"
+        export STEAM_ROOT="$t_dir/steam"
+
+        cat <<'EOF' > "$t_dir/steam/steamapps/appmanifest_228980.acf"
+"AppState"
+{
+	"appid"		"228980"
+	"name"		"Steamworks Common Redistributables"
+	"StateFlags"		"1538"
+	"BytesToDownload"		"125766608"
+	"BytesDownloaded"		"125766608"
+}
+EOF
+        cat <<'EOF' > "$t_dir/steam/steamapps/appmanifest_3240220.acf"
+"AppState"
+{
+	"appid"		"3240220"
+	"name"		"UpdatePendingGame"
+	"StateFlags"		"6"
+	"BytesToDownload"		"237347472"
+	"BytesDownloaded"		"0"
+}
+EOF
+        cat <<'EOF' > "$t_dir/steam/steamapps/appmanifest_427520.acf"
+"AppState"
+{
+	"appid"		"427520"
+	"name"		"PausedIdleGame"
+	"StateFlags"		"566"
+	"BytesToDownload"		"0"
+	"BytesDownloaded"		"0"
+}
+EOF
+        cat <<'EOF' > "$t_dir/steam/steamapps/appmanifest_77702.acf"
+"AppState"
+{
+	"appid"		"77702"
+	"name"		"DownloadingFlagGame"
+	"StateFlags"		"1026"
+	"BytesToDownload"		"2000000"
+	"BytesDownloaded"		"1000000"
+}
+EOF
+        cat <<'EOF' > "$t_dir/steam/steamapps/appmanifest_105600.acf"
+"AppState"
+{
+	"appid"		"105600"
+	"name"		"InstalledDoneGame"
+	"StateFlags"		"4"
+	"BytesToDownload"		"1000000"
+	"BytesDownloaded"		"1000000"
+}
+EOF
+
+        # 1. Steam IDLE: 0 ACTIVE, 0 PAUSED, Installed excluded, 1538/566/1026 -> OFFLINE_QUEUE, 6 -> UPDATE_PENDING
+        local idle_tasks idle_dash idle_cli
+        idle_tasks=$(bash -c '
+            set -e
+            source "$1/src/core/00_header.sh"
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/steam/20_discovery.sh"
+            source "$1/src/steam/30_downloader.sh"
+            _is_steam_client_running() { return 1; }
+            collect_download_tasks --no-purge
+        ' _ "$REPO_ROOT") || exit 1
+
+        ! grep -Fq $'\tACTIVE\t' <<< "$idle_tasks" || exit 1
+        ! grep -Fq $'\tPAUSED\t' <<< "$idle_tasks" || exit 1
+        ! grep -Fq "InstalledDoneGame" <<< "$idle_tasks" || exit 1
+        grep -Fq $'Steam\tOFFLINE_QUEUE\t228980\tSteamworks Common Redistributables' <<< "$idle_tasks" || exit 1
+        grep -Fq $'Steam\tOFFLINE_QUEUE\t427520\tPausedIdleGame' <<< "$idle_tasks" || exit 1
+        grep -Fq $'Steam\tOFFLINE_QUEUE\t77702\tDownloadingFlagGame' <<< "$idle_tasks" || exit 1
+        grep -Fq $'Steam\tUPDATE_PENDING\t3240220\tUpdatePendingGame' <<< "$idle_tasks" || exit 1
+
+        idle_dash=$(bash -c '
+            set -e
+            source "$1/src/core/00_header.sh"
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/steam/20_discovery.sh"
+            source "$1/src/steam/30_downloader.sh"
+            source "$1/src/tui/74_dashboard_preview.sh"
+            _is_steam_client_running() { return 1; }
+            find_runner() { :; }; get_gbe_template() { :; }; get_sls_root() { echo "$HOME/.config/SLSsteam"; }; list_active_games() { :; }
+            preview_dashboard 3 5
+        ' _ "$REPO_ROOT" | sed -r 's/\x1B\[[0-9;]*[mK]//g') || exit 1
+
+        grep -Fq "0 active task(s)" <<< "$idle_dash" || exit 1
+        grep -Fq "Steam Client [IDLE]" <<< "$idle_dash" || exit 1
+        grep -Fq "(No active downloads currently running in background)" <<< "$idle_dash" || exit 1
+        ! grep -Fq "Active Tasks In Progress:" <<< "$idle_dash" || exit 1
+
+        idle_cli=$(bash -c '
+            set -e
+            source "$1/src/core/00_header.sh"
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/steam/20_discovery.sh"
+            source "$1/src/steam/30_downloader.sh"
+            _is_steam_client_running() { return 1; }
+            list_downloads
+        ' _ "$REPO_ROOT") || exit 1
+
+        grep -Fq "[INFO] No active download tasks in Steam or Standalone engine." <<< "$idle_cli" || exit 1
+        grep -Fq "[INFO] Passive Steam ACF entries (not actively downloading):" <<< "$idle_cli" || exit 1
+        grep -Fq "[OFFLINE QUEUE] AppID: 77702" <<< "$idle_cli" || exit 1
+        grep -Fq "[UPDATE PENDING] AppID: 3240220" <<< "$idle_cli" || exit 1
+
+        # 2. Steam RUNNING: only StateFlags=1026 is ACTIVE, 512/1538/566 is PAUSED, 6 stays UPDATE_PENDING
+        local live_tasks live_dash active_block
+        live_tasks=$(bash -c '
+            set -e
+            source "$1/src/core/00_header.sh"
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/steam/20_discovery.sh"
+            source "$1/src/steam/30_downloader.sh"
+            _is_steam_client_running() { return 0; }
+            collect_download_tasks --no-purge
+        ' _ "$REPO_ROOT") || exit 1
+
+        grep -Fq $'Steam\tACTIVE\t77702\tDownloadingFlagGame\t50%' <<< "$live_tasks" || exit 1
+        grep -Fq $'Steam\tPAUSED\t228980\tSteamworks Common Redistributables' <<< "$live_tasks" || exit 1
+        grep -Fq $'Steam\tUPDATE_PENDING\t3240220\tUpdatePendingGame' <<< "$live_tasks" || exit 1
+
+        live_dash=$(bash -c '
+            set -e
+            source "$1/src/core/00_header.sh"
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/steam/20_discovery.sh"
+            source "$1/src/steam/30_downloader.sh"
+            source "$1/src/tui/74_dashboard_preview.sh"
+            _is_steam_client_running() { return 0; }
+            find_runner() { :; }; get_gbe_template() { :; }; get_sls_root() { echo "$HOME/.config/SLSsteam"; }; list_active_games() { :; }
+            preview_dashboard 3 5
+        ' _ "$REPO_ROOT" | sed -r 's/\x1B\[[0-9;]*[mK]//g') || exit 1
+
+        grep -Fq "1 active task(s)" <<< "$live_dash" || exit 1
+        grep -Fq "Active Tasks In Progress:" <<< "$live_dash" || exit 1
+        grep -Fq "Paused Tasks:" <<< "$live_dash" || exit 1
+        active_block=$(sed -n '/Active Tasks In Progress:/,/Paused Tasks:/p' <<< "$live_dash")
+        grep -Fq "DownloadingFlagGame" <<< "$active_block" || exit 1
+        ! grep -Fq "UpdatePendingGame" <<< "$active_block" || exit 1
+
+        # 3. Standalone PID liveness & --no-purge vs default purge
+        sleep 30 &
+        live_pid=$!
+        local run_dir="$t_dir/runtime"
+        local live_dir="$run_dir/depot_dl_105600_${live_pid}"
+        local dead_dir="$run_dir/depot_dl_999999_99999999"
+        mkdir -p "$live_dir" "$dead_dir"
+        printf 'TITLE=LiveStandaloneGame\nLOG_FILE=%s/download.log\n' "$live_dir" > "$live_dir/status.info"
+        printf '[DEPOT_START] Depot 105601: 10 files (100.00 MB)\n[PROGRESS] Transferred: 40.00 MB\n' > "$live_dir/download.log"
+
+        local st_nopurge st_purge
+        st_nopurge=$(bash -c '
+            set -e
+            source "$1/src/core/00_header.sh"
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/steam/20_discovery.sh"
+            source "$1/src/steam/30_downloader.sh"
+            _is_steam_client_running() { return 1; }
+            collect_download_tasks --no-purge
+        ' _ "$REPO_ROOT") || exit 1
+        grep -Fq $'Standalone\tACTIVE\t105600\tLiveStandaloneGame\t40%' <<< "$st_nopurge" || exit 1
+        [ -d "$dead_dir" ] || exit 1
+
+        st_purge=$(bash -c '
+            set -e
+            source "$1/src/core/00_header.sh"
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/steam/20_discovery.sh"
+            source "$1/src/steam/30_downloader.sh"
+            _is_steam_client_running() { return 1; }
+            collect_download_tasks
+        ' _ "$REPO_ROOT") || exit 1
+        grep -Fq $'Standalone\tACTIVE\t105600\tLiveStandaloneGame\t40%' <<< "$st_purge" || exit 1
+        [ ! -d "$dead_dir" ] || exit 1
+
+        kill "$live_pid" 2>/dev/null || true
+        wait "$live_pid" 2>/dev/null || true
+        live_pid=""
+    )
+}
+run_test "Unified Live Download Telemetry Collector (Steam IDLE vs RUNNING & Standalone PID)" test_unified_live_download_telemetry_contract
+
 echo
 if [ "$FAILED_TESTS" -eq 0 ] && [ "$TOTAL_TESTS" -gt 0 ]; then
     echo "${C_GREEN}[ VERIFIED ] All remediation contracts passed with Exit 0 ($PASSED_TESTS/$TOTAL_TESTS).${C_RST}"
