@@ -445,8 +445,10 @@ test_installer_dry_run() {
     out2=$(cat "$REPO_ROOT/install.sh" | bash -s -- --dry-run 2>&1)
     echo "$out1" | grep -q "DRY-RUN mode" && \
     echo "$out1" | grep -q "gamectl-depot-dl" && \
+    echo "$out1" | grep -q "gamectl-core" && \
     echo "$out2" | grep -q "turnkey piped web installer" && \
     echo "$out2" | grep -q "gamectl-depot-dl" && \
+    echo "$out2" | grep -q "gamectl-core" && \
     echo "$out2" | grep -q "Dry-run pre-flight check completed successfully"
 }
 run_test "Turnkey Installer: Local and piped stdin dry-run execution" test_installer_dry_run
@@ -459,7 +461,10 @@ test_arch_pkgbuild_validation() {
     grep -q "makedepends = cargo" "$REPO_ROOT/packaging/arch/.SRCINFO" && \
     grep -q "cargo build --frozen --release --bin gamectl-depot-dl" "$REPO_ROOT/packaging/arch/PKGBUILD" && \
     grep -q "crates/depot-dl/target/release/gamectl-depot-dl" "$REPO_ROOT/packaging/arch/PKGBUILD" && \
-    ! grep -q "install -Dm755 bin/gamectl-depot-dl" "$REPO_ROOT/packaging/arch/PKGBUILD"
+    ! grep -q "install -Dm755 bin/gamectl-depot-dl" "$REPO_ROOT/packaging/arch/PKGBUILD" && \
+    grep -q "cargo build --frozen --release --bin gamectl-core" "$REPO_ROOT/packaging/arch/PKGBUILD" && \
+    grep -q "crates/gamectl-core/target/release/gamectl-core" "$REPO_ROOT/packaging/arch/PKGBUILD" && \
+    ! grep -q "install -Dm755 bin/gamectl-core" "$REPO_ROOT/packaging/arch/PKGBUILD"
 }
 run_test "Arch Packaging: Valid PKGBUILD syntax and .SRCINFO generation" test_arch_pkgbuild_validation
 
@@ -471,7 +476,10 @@ test_aur_git_pkgbuild_validation() {
     grep -q "makedepends = cargo" "$REPO_ROOT/packaging/aur-git/.SRCINFO" && \
     grep -q "cargo build --frozen --release --bin gamectl-depot-dl" "$REPO_ROOT/packaging/aur-git/PKGBUILD" && \
     grep -q "crates/depot-dl/target/release/gamectl-depot-dl" "$REPO_ROOT/packaging/aur-git/PKGBUILD" && \
-    ! grep -q "install -Dm755 bin/gamectl-depot-dl" "$REPO_ROOT/packaging/aur-git/PKGBUILD"
+    ! grep -q "install -Dm755 bin/gamectl-depot-dl" "$REPO_ROOT/packaging/aur-git/PKGBUILD" && \
+    grep -q "cargo build --frozen --release --bin gamectl-core" "$REPO_ROOT/packaging/aur-git/PKGBUILD" && \
+    grep -q "crates/gamectl-core/target/release/gamectl-core" "$REPO_ROOT/packaging/aur-git/PKGBUILD" && \
+    ! grep -q "install -Dm755 bin/gamectl-core" "$REPO_ROOT/packaging/aur-git/PKGBUILD"
 }
 run_test "AUR Git Packaging: Valid PKGBUILD syntax and .SRCINFO generation" test_aur_git_pkgbuild_validation
 
@@ -497,7 +505,8 @@ test_debian_packaging_validation() {
     printf '%s\n' "$deb_info" | grep -q "Package: gamectl" && \
     printf '%s\n' "$deb_info" | grep -q "Architecture: ${expected_arch}" && \
     printf '%s\n' "$deb_info" | grep -qE "Depends:.*\bzip\b" && \
-    printf '%s\n' "$deb_list" | grep -q "usr/bin/gamectl-depot-dl"
+    printf '%s\n' "$deb_list" | grep -q "usr/bin/gamectl-depot-dl" && \
+    printf '%s\n' "$deb_list" | grep -q "usr/bin/gamectl-core"
 }
 run_test "Debian Packaging: Valid .deb construction and control metadata" test_debian_packaging_validation
 
@@ -507,7 +516,9 @@ test_nix_flake_validation() {
     grep -q 'mainProgram = "gamectl"' "$REPO_ROOT/flake.nix" && \
     grep -q 'rustPlatform.buildRustPackage' "$REPO_ROOT/flake.nix" && \
     grep -q 'lockFile = ./crates/depot-dl/Cargo.lock' "$REPO_ROOT/flake.nix" && \
-    ! grep -q 'cp bin/gamectl-depot-dl' "$REPO_ROOT/flake.nix"
+    ! grep -q 'cp bin/gamectl-depot-dl' "$REPO_ROOT/flake.nix" && \
+    grep -q 'lockFile = ./crates/gamectl-core/Cargo.lock' "$REPO_ROOT/flake.nix" && \
+    ! grep -q 'cp bin/gamectl-core' "$REPO_ROOT/flake.nix"
 }
 run_test "Nix Flake: Valid flake schema and package definition" test_nix_flake_validation
 
@@ -1127,18 +1138,24 @@ test_native_depot_dl_binary_and_compiler_contract() {
 run_test "Native Depot Downloader: Compiler verification & binary CLI contract" test_native_depot_dl_binary_and_compiler_contract
 
 test_depot_dl_untracked_and_release_contract() {
-    # 1. bin/gamectl-depot-dl must NOT be tracked in Git and must be gitignored
+    # 1. bin/gamectl-depot-dl and bin/gamectl-core must NOT be tracked in Git and must be gitignored
     ! git -C "$REPO_ROOT" ls-files --error-unmatch bin/gamectl-depot-dl >/dev/null 2>&1 || return 1
+    ! git -C "$REPO_ROOT" ls-files --error-unmatch bin/gamectl-core >/dev/null 2>&1 || return 1
     grep -Fxq 'bin/gamectl-depot-dl' "$REPO_ROOT/.gitignore" || return 1
+    grep -Fxq 'bin/gamectl-core' "$REPO_ROOT/.gitignore" || return 1
 
     # 2. install.sh uses arch-qualified GitHub Release Assets rather than raw GitHub
     ! grep -Fq '$REPO_RAW_URL/bin/gamectl-depot-dl' "$REPO_ROOT/install.sh" || return 1
+    ! grep -Fq '$REPO_RAW_URL/bin/gamectl-core' "$REPO_ROOT/install.sh" || return 1
     grep -Fq 'GAMECTL_RELEASE_URL' "$REPO_ROOT/install.sh" || return 1
     grep -Fq 'gamectl-depot-dl-linux-x86_64' "$REPO_ROOT/install.sh" || return 1
     grep -Fq 'gamectl-depot-dl-linux-aarch64' "$REPO_ROOT/install.sh" || return 1
+    grep -Fq 'gamectl-core-linux-x86_64' "$REPO_ROOT/install.sh" || return 1
+    grep -Fq 'gamectl-core-linux-aarch64' "$REPO_ROOT/install.sh" || return 1
 
-    # 3. packaging/debian/build-deb.sh compiles depot-dl from source when needed
+    # 3. packaging/debian/build-deb.sh compiles depot-dl & gamectl-core from source when needed
     grep -Fq 'scripts/build-depot-dl.sh' "$REPO_ROOT/packaging/debian/build-deb.sh" || return 1
+    grep -Fq 'scripts/build-core.sh' "$REPO_ROOT/packaging/debian/build-deb.sh" || return 1
 
     # 4. release.yml builds multi-arch (x86_64 + aarch64) with --locked and SHA256SUMS
     python3 -c "
@@ -1153,6 +1170,8 @@ assert arches == {'x86_64', 'aarch64'}, f'Unexpected arches: {arches}'
     grep -Fq -- '--locked' "$REPO_ROOT/.github/workflows/release.yml" || return 1
     grep -Fq 'gamectl-depot-dl-linux-x86_64' "$REPO_ROOT/.github/workflows/release.yml" || return 1
     grep -Fq 'gamectl-depot-dl-linux-aarch64' "$REPO_ROOT/.github/workflows/release.yml" || return 1
+    grep -Fq 'gamectl-core-linux-x86_64' "$REPO_ROOT/.github/workflows/release.yml" || return 1
+    grep -Fq 'gamectl-core-linux-aarch64' "$REPO_ROOT/.github/workflows/release.yml" || return 1
 
     # 5. Offline piped install.sh e2e via file:// verifies valid & rejects corrupted SHA256SUMS
     local tmp_dir
@@ -1161,21 +1180,24 @@ assert arches == {'x86_64', 'aarch64'}, f'Unexpected arches: {arches}'
         trap 'rm -rf "$tmp_dir"' EXIT
         mkdir -p "$tmp_dir/home_ok" "$tmp_dir/home_bad" "$tmp_dir/rel"
         printf '#!/bin/sh\necho mock-depot-dl\n' > "$tmp_dir/rel/gamectl-depot-dl-linux-x86_64"
-        chmod +x "$tmp_dir/rel/gamectl-depot-dl-linux-x86_64"
-        (cd "$tmp_dir/rel" && sha256sum gamectl-depot-dl-linux-x86_64 > SHA256SUMS)
+        printf '#!/bin/sh\necho mock-core\n' > "$tmp_dir/rel/gamectl-core-linux-x86_64"
+        chmod +x "$tmp_dir/rel/gamectl-depot-dl-linux-x86_64" "$tmp_dir/rel/gamectl-core-linux-x86_64"
+        (cd "$tmp_dir/rel" && sha256sum gamectl-depot-dl-linux-x86_64 gamectl-core-linux-x86_64 > SHA256SUMS)
 
         HOME="$tmp_dir/home_ok" GAMECTL_RAW_URL="file://$REPO_ROOT" \
             GAMECTL_RELEASE_URL="file://$tmp_dir/rel" GAMECTL_ARCH="x86_64" \
             bash -s < "$REPO_ROOT/install.sh" >/dev/null 2>&1 || exit 1
         [ -x "$tmp_dir/home_ok/.local/bin/gamectl-depot-dl" ] || exit 1
+        [ -x "$tmp_dir/home_ok/.local/bin/gamectl-core" ] || exit 1
 
-        printf '%064d  gamectl-depot-dl-linux-x86_64\n' 0 > "$tmp_dir/rel/SHA256SUMS"
+        printf '%064d  gamectl-depot-dl-linux-x86_64\n%064d  gamectl-core-linux-x86_64\n' 0 0 > "$tmp_dir/rel/SHA256SUMS"
         local bad_rc=0
         HOME="$tmp_dir/home_bad" GAMECTL_RAW_URL="file://$REPO_ROOT" \
             GAMECTL_RELEASE_URL="file://$tmp_dir/rel" GAMECTL_ARCH="x86_64" \
             bash -s < "$REPO_ROOT/install.sh" >/dev/null 2>&1 || bad_rc=$?
         [ "$bad_rc" -ne 0 ] || exit 1
         [ ! -e "$tmp_dir/home_bad/.local/bin/gamectl-depot-dl" ] || exit 1
+        [ ! -e "$tmp_dir/home_bad/.local/bin/gamectl-core" ] || exit 1
     ) || return 1
     return 0
 }
@@ -2370,6 +2392,7 @@ assert 'build-release' in rel['jobs'], 'Missing build-release job in release.yml
     grep -q 'make lint' "$REPO_ROOT/.github/workflows/ci.yml" || return 1
     grep -q './scripts/build.sh --check' "$REPO_ROOT/.github/workflows/ci.yml" || return 1
     grep -q 'cargo test' "$REPO_ROOT/.github/workflows/ci.yml" || return 1
+    grep -q 'crates/gamectl-core/Cargo.toml' "$REPO_ROOT/.github/workflows/ci.yml" || return 1
     grep -q 'sha256sum' "$REPO_ROOT/.github/workflows/release.yml" || return 1
     grep -q 'action-gh-release' "$REPO_ROOT/.github/workflows/release.yml" || return 1
 

@@ -2627,8 +2627,9 @@ test_cli_alias_and_ci_gates_contract() {
     # 4. Makefile test recipe includes test_depot_filter.sh
     awk '/^test:/{flag=1;next} /^[^ \t]/{flag=0} flag' "$makefile" | grep -Fq './tests/test_depot_filter.sh' || return 1
 
-    # 5. CI workflow enforces build-depot-dl.sh --force and test_depot_filter.sh
+    # 5. CI workflow enforces build-depot-dl.sh --force, build-core.sh --force and test_depot_filter.sh
     grep -Fq './scripts/build-depot-dl.sh --force' "$ci_yml" || return 1
+    grep -Fq './scripts/build-core.sh --force' "$ci_yml" || return 1
     grep -Fq './tests/test_depot_filter.sh' "$ci_yml" || return 1
 }
 run_test "CLI Alias Collision & CI Test Gates Contract" test_cli_alias_and_ci_gates_contract
@@ -4637,16 +4638,29 @@ run_test "GOG Offline Installer Extractor (innoextract & MojoSetup .sh)" test_go
 test_p2p_lan_mesh_and_manifest_fallback_contract() {
     local t_dir
     t_dir=$(mktemp -d "${TMPDIR:-/tmp}/gamectl_lan_mesh_XXXXXX")
-    mkdir -p "$t_dir/home/.config/gamectl" "$t_dir/bin" "$t_dir/peer_game/saves" "$t_dir/peer_game/pfx" "$t_dir/runtime"
+    mkdir -p "$t_dir/home/.config/gamectl" "$t_dir/home/.local/share/gbe-fork/regular/x64" \
+        "$t_dir/home/.local/share/gbe-fork/regular/x86" "$t_dir/bin" \
+        "$t_dir/peer_game/saves" "$t_dir/peer_game/pfx" "$t_dir/peer_game_apo" "$t_dir/runtime"
     (
         trap 'rm -rf "$t_dir"' EXIT
         export HOME="$t_dir/home" XDG_CONFIG_HOME="$t_dir/home/.config" XDG_RUNTIME_DIR="$t_dir/runtime"
         export PATH="$t_dir/bin:$PATH"
 
+        # Offline isolation: seed dummy GBE templates and block accidental curl network calls
+        printf 'GBE_DUMMY_X64' > "$t_dir/home/.local/share/gbe-fork/regular/x64/libsteam_api.so"
+        printf 'GBE_DUMMY_X86' > "$t_dir/home/.local/share/gbe-fork/regular/x86/libsteam_api.so"
+        cat <<'EOF' > "$t_dir/bin/curl"
+#!/usr/bin/env bash
+echo "[FAIL] unexpected network call in offline Test 44: $*" >&2
+exit 99
+EOF
+        chmod +x "$t_dir/bin/curl"
+
         printf '#!/usr/bin/env bash\necho ok\n' > "$t_dir/peer_game/bosonx"
         printf '105600\n' > "$t_dir/peer_game/steam_appid.txt"
         printf 'remote_save\n' > "$t_dir/peer_game/saves/save.dat"
         printf 'foreign_pfx\n' > "$t_dir/peer_game/pfx/user.reg"
+        printf '#!/usr/bin/env bash\necho bg3\n' > "$t_dir/peer_game_apo/bg3"
 
         # 1. Peer registry CRUD & injection guards
         "$REPO_ROOT/bin/gamectl" peers add "-oProxyCommand=evil" 2>/dev/null && exit 1 || true
@@ -4678,11 +4692,26 @@ fi
 cat >/dev/null
 if [ "${LAN_MODE:-game}" = "mf" ]; then
     printf 'ZIP\t/remote/cache/246100.zip\n'
-else
-    printf '246100\tBoson X\t%s\n' "$PEER_GAME_DIR"
+    exit 0
 fi
+decoded_q=""
+if [[ "$remote_cmd" == bash\ -s\ --\ * ]]; then
+    arg_expr="${remote_cmd#bash -s -- }"
+    decoded_q=$(sh -c "set -- $arg_expr; printf '%s' \"\$1\"" 2>/dev/null) || exit 1
+fi
+case "$decoded_q" in
+    "Baldur's Gate 3")
+        printf '1086940\tBaldur'\''s Gate 3\t%s\n' "$PEER_GAME_DIR_APO"
+        ;;
+    "Boson X"|246100|"")
+        printf '246100\tBoson X\t%s\n' "$PEER_GAME_DIR"
+        ;;
+    *)
+        exit 1
+        ;;
+esac
 EOF
-        export PEER_GAME_DIR="$t_dir/peer_game" REMOTE_HOME="$t_dir/remote_home"
+        export PEER_GAME_DIR="$t_dir/peer_game" PEER_GAME_DIR_APO="$t_dir/peer_game_apo" REMOTE_HOME="$t_dir/remote_home"
         mkdir -p "$REMOTE_HOME"
         cat <<EOF > "$t_dir/bin/rsync"
 #!/usr/bin/env bash
@@ -4741,6 +4770,14 @@ EOF
         "$REPO_ROOT/bin/gamectl" lan-pull 246100 --target "$t_dir/local_boson" >/dev/null
         [ -x "$t_dir/local_boson/bosonx" ]
         [ ! -d "$t_dir/local_boson/pfx" ]
+
+        # 2b. Apostrophe title & metacharacter injection guards in remote query
+        "$REPO_ROOT/bin/gamectl" lan-pull "Baldur's Gate 3" thilin --target "$t_dir/local_bg3" --dry-run | grep -Fq "[DRY-RUN]"
+        local inj_rc=0 nl_rc=0
+        "$REPO_ROOT/bin/gamectl" lan-pull "foo'; touch '$t_dir/pwned'; echo '" thilin --target "$t_dir/local_pwn" --dry-run 2>/dev/null || inj_rc=$?
+        [ "$inj_rc" -ne 0 ] && [ ! -e "$t_dir/pwned" ]
+        "$REPO_ROOT/bin/gamectl" lan-pull $'foo\nbar' thilin --target "$t_dir/local_nl" --dry-run 2>/dev/null || nl_rc=$?
+        [ "$nl_rc" -ne 0 ]
 
         # 3. Manifest 404 fallback pulls cached zip from peer when providers fail
         LAN_MODE=mf bash -c '
