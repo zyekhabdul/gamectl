@@ -249,6 +249,10 @@ lan_pull() {
         echo "Usage: gamectl lan-pull <appid|title> [peer] [--manifest-only] [--target <dir>] [--with-pfx] [--dry-run]" >&2
         return 1
     fi
+    if [[ "$query" == *$'\n'* || "$query" == *$'\r'* ]]; then
+        echo "[ERROR] Invalid query containing control characters." >&2
+        return 1
+    fi
 
     if [ "$manifest_only" = true ]; then
         lan_pull_manifest "$query" "$explicit_peer"
@@ -276,9 +280,10 @@ lan_pull() {
     local rsync_ssh="ssh -o LogLevel=ERROR -o ConnectTimeout=${timeout} -o BatchMode=yes"
 
     local peer match_line r_appid r_title r_dir
+    local q_escaped="'${query//\'/\'\\\'\'}'"
     for peer in "${peers[@]}"; do
         echo "[INFO] Querying LAN peer '$peer' for '$query'..."
-        match_line=$(_lan_ssh_exec "$peer" "bash -s -- '$query'" 2>/dev/null <<'REMOTE_FIND'
+        match_line=$(_lan_ssh_exec "$peer" "bash -s -- $q_escaped" 2>/dev/null <<'REMOTE_FIND'
 q="$1"
 q_low=$(printf '%s' "$q" | tr '[:upper:]' '[:lower:]')
 gctl=$(command -v gamectl 2>/dev/null || echo "$HOME/.local/bin/gamectl")
