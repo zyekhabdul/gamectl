@@ -120,43 +120,24 @@ parse_acf_download_state() {
         "$appid" "$name" "$status_str" "$pct" "$bytes_dl" "$bytes_total" "$state_flags" "$installdir" "$acf_file"
 }
 
-# List active and recent downloads
-list_downloads() {
-    echo "=========================================="
-    echo " GAMECTL DOWNLOAD STATUS (Unified Engine)"
-    echo "=========================================="
-    local count=0
+# Check whether native Steam client process is currently live
+_is_steam_client_running() {
+    pgrep -x steam >/dev/null 2>&1
+}
 
-    # Inspect Steam Native ACF downloads
-    local steam_apps
-    steam_apps="$(get_steam_primary_apps 2>/dev/null || echo "$HOME/.local/share/Steam/steamapps")"
-    shopt -s nullglob
-    local acf_files=("$steam_apps"/appmanifest_*.acf)
-    shopt -u nullglob
+# Collect unified download tasks across Standalone CDN PIDs and Steam ACF manifests
+# Output format (8 TSV fields):
+#   engine \t state \t appid \t title \t pct \t bytes_info \t ref_path \t meta
+collect_download_tasks() {
+    local purge_dead=1
+    [ "${1:-}" = "--no-purge" ] && purge_dead=0
 
-    for acf in "${acf_files[@]}"; do
-        local state_data
-        state_data=$(parse_acf_download_state "$acf" 2>/dev/null || true)
-        [ -z "$state_data" ] && continue
-
-        local a_id a_title a_status a_pct a_dl a_total a_flags a_dir a_path
-        IFS=$'\t' read -r a_id a_title a_status a_pct a_dl a_total a_flags a_dir a_path <<< "$state_data"
-
-        # Only display active downloads or paused/updating apps in download status
-        if [ "$a_status" = "[DOWNLOADING]" ] || [ "$a_status" = "[PAUSED]" ] || [ "$a_status" = "[UPDATE REQUIRED]" ]; then
-            count=$((count + 1))
-            local dl_fmt tot_fmt
-            dl_fmt=$(format_bytes "$a_dl")
-            tot_fmt=$(format_bytes "$a_total")
-            echo "$a_status AppID: $a_id | $a_title | Progress: $a_pct ($dl_fmt / $tot_fmt) [Steam Engine]"
-            echo "------------------------------------------"
-        fi
-    done
-
-    # Inspect Standalone CDN downloads
     local run_dir
     run_dir="$(get_runtime_dir)"
     shopt -s nullglob
+
+    # 1. Standalone CDN downloads (verified against live PID liveness)
+    local st_dir
     for st_dir in "$run_dir"/depot_dl_*; do
         [ -d "$st_dir" ] || continue
         local base_st="${st_dir##*/}"
@@ -167,12 +148,12 @@ list_downloads() {
 
         # Self-healing: purge orphaned staging dir if downloader process is dead
         if ! [[ "$st_pid" =~ ^[0-9]+$ ]] || ! kill -0 "$st_pid" 2>/dev/null; then
-            rm -rf "$st_dir" 2>/dev/null || true
+            [ "$purge_dead" -eq 1 ] && rm -rf "$st_dir" 2>/dev/null || true
             continue
         fi
 
         local st_info="$st_dir/status.info"
-        local st_title="Native CDN Download"
+        local st_title="Standalone CDN Download"
         local st_log="$st_dir/download.log"
         if [ -f "$st_info" ]; then
             local info_title info_log
@@ -186,19 +167,117 @@ list_downloads() {
         prog_data=$(get_depot_dl_progress "$st_log" "$st_pid")
         IFS=$'\t' read -r st_pct st_bytes st_state <<< "$prog_data"
 
-        count=$((count + 1))
-        local dl_label="Engine: Standalone CDN"
-        if [ -n "$st_bytes" ] && [ "$st_bytes" != "0 MB / 0 MB" ]; then
-            echo "$st_state AppID: $st_appid | $st_title | Progress: $st_pct ($st_bytes) | $dl_label"
-        else
-            echo "$st_state AppID: $st_appid | $st_title | Progress: $st_pct | $dl_label"
+        local task_state="ACTIVE"
+        case "$st_state" in
+            "[PAUSED]") task_state="PAUSED" ;;
+            "[COMPLETED]") task_state="COMPLETED" ;;
+            "[FAILED]") task_state="FAILED" ;;
+            *) task_state="ACTIVE" ;;
+        esac
+
+        if [[ "$st_title$st_dir$st_bytes" == *[$'\t\r\n']* ]]; then
+            continue
         fi
-        echo "------------------------------------------"
+        printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
+            "Standalone" "$task_state" "$st_appid" "$st_title" "$st_pct" "$st_bytes" "$st_dir" "PID:$st_pid|$st_state"
+    done
+
+    # 2. Steam native ACF manifests (gated by live Steam process)
+    local steam_live=0
+    _is_steam_client_running && steam_live=1
+
+    local steam_apps acf
+    steam_apps="$(get_steam_primary_apps 2>/dev/null || echo "$HOME/.local/share/Steam/steamapps")"
+    for acf in "$steam_apps"/appmanifest_*.acf; do
+        [ -f "$acf" ] || continue
+        local state_data
+        state_data=$(parse_acf_download_state "$acf" 2>/dev/null || true)
+        [ -z "$state_data" ] && continue
+
+        local a_id a_title a_status a_pct a_dl a_total a_flags a_dir a_path
+        IFS=$'\t' read -r a_id a_title a_status a_pct a_dl a_total a_flags a_dir a_path <<< "$state_data"
+
+        local task_state=""
+        case "$a_status" in
+            "[UPDATE REQUIRED]")
+                task_state="UPDATE_PENDING"
+                ;;
+            "[DOWNLOADING]")
+                if [ "$steam_live" -eq 1 ]; then
+                    task_state="ACTIVE"
+                else
+                    task_state="OFFLINE_QUEUE"
+                fi
+                ;;
+            "[PAUSED]")
+                if [ "$steam_live" -eq 1 ]; then
+                    task_state="PAUSED"
+                else
+                    task_state="OFFLINE_QUEUE"
+                fi
+                ;;
+            *)
+                continue
+                ;;
+        esac
+
+        local dl_fmt tot_fmt
+        dl_fmt=$(format_bytes "$a_dl")
+        tot_fmt=$(format_bytes "$a_total")
+        printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
+            "Steam" "$task_state" "$a_id" "$a_title" "$a_pct" "$dl_fmt / $tot_fmt" "$acf" "StateFlags:$a_flags|$a_status"
     done
     shopt -u nullglob
+}
 
-    if [ $count -eq 0 ]; then
+# List active and recent downloads
+list_downloads() {
+    echo "=========================================="
+    echo " GAMECTL DOWNLOAD STATUS (Unified Engine)"
+    echo "=========================================="
+    local live_count=0
+    local passive_lines=()
+
+    local t_eng t_state t_aid t_title t_pct t_bytes t_ref t_meta
+    while IFS=$'\t' read -r t_eng t_state t_aid t_title t_pct t_bytes t_ref t_meta; do
+        [ -n "$t_eng" ] || continue
+        local raw_badge="${t_meta##*|}"
+        local badge="${raw_badge:-"[$t_state]"}"
+
+        case "$t_state" in
+            ACTIVE|PAUSED|COMPLETED|FAILED)
+                live_count=$((live_count + 1))
+                if [ "$t_eng" = "Standalone" ]; then
+                    if [ -n "$t_bytes" ] && [ "$t_bytes" != "0 MB / 0 MB" ]; then
+                        echo "$badge AppID: $t_aid | $t_title | Progress: $t_pct ($t_bytes) | Engine: Standalone CDN"
+                    else
+                        echo "$badge AppID: $t_aid | $t_title | Progress: $t_pct | Engine: Standalone CDN"
+                    fi
+                else
+                    echo "$badge AppID: $t_aid | $t_title | Progress: $t_pct ($t_bytes) [Steam Engine]"
+                fi
+                echo "------------------------------------------"
+                ;;
+            OFFLINE_QUEUE)
+                passive_lines+=("[OFFLINE QUEUE] AppID: $t_aid | $t_title | Cached ACF: $t_pct ($t_bytes) [Steam IDLE]")
+                ;;
+            UPDATE_PENDING)
+                passive_lines+=("[UPDATE PENDING] AppID: $t_aid | $t_title | Cached ACF: $t_pct ($t_bytes) [Steam Engine]")
+                ;;
+        esac
+    done < <(collect_download_tasks)
+
+    if [ "$live_count" -eq 0 ]; then
         echo "[INFO] No active download tasks in Steam or Standalone engine."
+    fi
+
+    if [ "${#passive_lines[@]}" -gt 0 ]; then
+        echo
+        echo "[INFO] Passive Steam ACF entries (not actively downloading):"
+        local p_line
+        for p_line in "${passive_lines[@]}"; do
+            echo "  - $p_line"
+        done
     fi
 }
 
