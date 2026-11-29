@@ -1,7 +1,7 @@
 # WORK PACKET 43: STRATEGI 4-PILAR (AUTO-PRUNE TUI, GOG IMPORT, LAN-SHARE & EPIC SCREAMAPI)
 
 - **Track**: Maintenance / Sovereign 4-Pillar Strategy
-- **Status**: IN PROGRESS [2/4 PACKETS]
+- **Status**: COMPLETED [4/4 PACKETS]
 - **Prasyarat**: WP42 (`05_cli_help.sh`, `21_gog_installer.sh`, `54_lan_mesh.sh`, `crates/gamectl-core/`) — terverifikasi `make test` & `STRICT_LINT=1 make lint` (Exit 0).
 - **Riwayat Selesai**: WP33..WP41 (`597b73f`), WP42 (Pemangkasan LOC `src/main.sh` via `src/core/05_cli_help.sh`, GOG Offline Extractor `src/stores/21_gog_installer.sh`, P2P LAN Mesh `src/runners/54_lan_mesh.sh`, dan MIT Rust Epic Core `crates/gamectl-core/`).
 - **Basis**: `docs/SOVEREIGN_ORIGINAL_PURPOSE.md` dan Strategi 4-Pilar Peluang `gamectl` (Steam Utama, Epic Giveaway, GOG DRM-Free, LAN Mesh Jaring Pengaman).
@@ -25,7 +25,7 @@
 3. **LAN Mesh `lan-share` (Model A: *Encrypted SSH/rsync Push*)**:
    - Simetris dengan `lan-pull` ([54_lan_mesh.sh](file:///home/aomiqaza/Projects/gamectl/src/runners/54_lan_mesh.sh)): mendorong game terinstal atau manifest ke peer companion (`~/.config/gamectl/peers`) lewat SSH/`rsync` tanpa membuka port HTTP atau daemon tambahan.
 4. **Epic ScreamAPI DLC Unlocker (Model *Opt-In Provisioner + Anti-Cheat Hard-Stop*)**:
-   - Meniru pola [19_gbe_templates.sh](file:///home/aomiqaza/Projects/gamectl/src/core/19_gbe_templates.sh) dan [52_inject_runtime.sh](file:///home/aomiqaza/Projects/gamectl/src/runners/52_inject_runtime.sh): injeksi eksplisit (`gamectl epic screamapi`), deteksi keras Anti-Cheat (`EasyAntiCheat`/`BattlEye`/`EOSAntiCheat`) untuk melindungi akun, backup `EOSSDK-*.dll.orig_gamectl`, dan dukungan `--revert`.
+   - Meniru pola [19_gbe_templates.sh](file:///home/aomiqaza/Projects/gamectl/src/core/19_gbe_templates.sh) dan [52_inject_runtime.sh](file:///home/aomiqaza/Projects/gamectl/src/runners/52_inject_runtime.sh): injeksi eksplisit (`gamectl epic screamapi`), deteksi keras Anti-Cheat (`EasyAntiCheat`/`BattlEye`/`EOSAntiCheat`) untuk melindungi akun, backup `EOSSDK-Win*-Shipping_o.dll` (sebagai backup tunggal sekaligus target forwarding runtime), dan dukungan `--revert`.
 
 ---
 
@@ -49,7 +49,7 @@
 - **Definition of Done (DoD)**:
   - `gamectl import <setup.exe|installer.sh>` mengekstrak, menyiapkan prefix/saves, dan mendaftarkan game dengan badge `[GOG]`.
 
-### [ ] Packet 43C: P2P LAN Mesh `gamectl lan-share`
+### [x] Packet 43C: P2P LAN Mesh `gamectl lan-share`
 - **Target Files**: `src/runners/54_lan_mesh.sh`, `src/core/05_cli_help.sh`, `src/main.sh`, `completions/gamectl.bash`, `tests/test_remediation.sh`
 - **Langkah Teknis**:
   1. Implementasikan `lan_share <appid|title|dir> [peer] [--manifest-only] [--target <remote_dir>] [--dry-run]` di `src/runners/54_lan_mesh.sh`:
@@ -60,13 +60,13 @@
 - **Definition of Done (DoD)**:
   - `gamectl lan-share` mendukung dry-run, transfer game penuh, dan transfer manifest ke peer LAN dengan sanitasi path penuh.
 
-### [ ] Packet 43D: Epic ScreamAPI DLC Unlocker (`src/stores/31_epic_screamapi.sh`)
+### [x] Packet 43D: Epic ScreamAPI DLC Unlocker (`src/stores/31_epic_screamapi.sh`)
 - **Target Files**: `src/stores/31_epic_screamapi.sh`, `src/stores/30_store_epic.sh`, `src/stores/00_store_interface.sh`, `src/runners/41_proton_prefix.sh`, `src/core/05_cli_help.sh`, `src/main.sh`, `scripts/build.sh`, `completions/gamectl.bash`, `tests/test_remediation.sh`
 - **Langkah Teknis**:
   1. Buat `src/stores/31_epic_screamapi.sh` (<= 300 LOC):
      - `setup_screamapi_templates`: unduh/staging template ke `~/.local/share/gamectl/screamapi/` dengan audit zip-slip & SHA-256 (override via `GAMECTL_SCREAMAPI_DIR`).
      - `_epic_detect_anticheat <game_dir>`: deteksi `EasyAntiCheat`, `BattlEye`, atau `EOSAntiCheat` untuk hard-stop default (override hanya dengan `--force`).
-     - `epic_screamapi_inject <game_dir> [--revert] [--dry-run] [--force]`: backup `EOSSDK-Win*-Shipping.dll` ke `*.orig_gamectl`, pasang proxy DLL + `ScreamAPI.json`, dan dukung `--revert` atomik.
+     - `epic_screamapi_inject <game_dir> [--revert] [--dry-run] [--force]`: backup `EOSSDK-Win*-Shipping.dll` ke `EOSSDK-Win*-Shipping_o.dll` (backup tunggal sekaligus target forwarding runtime, anti-recursion guard & all-or-nothing rollback), pasang proxy DLL + `ScreamAPI.json`, dan dukung `--revert` atomik.
   2. Tambahkan `WINEDLLOVERRIDES` saat `ScreamAPI.json` / proxy aktif di `detect_dll_overrides()` (`src/runners/41_proton_prefix.sh`).
   3. Wire `gamectl setup-screamapi` dan `gamectl epic screamapi`, daftarkan di `scripts/build.sh` & `DEVELOPMENT.md`, lalu tambahkan contract test di `tests/test_remediation.sh`.
 - **Definition of Done (DoD)**:

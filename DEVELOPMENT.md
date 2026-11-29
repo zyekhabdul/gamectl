@@ -47,6 +47,7 @@ src/
 │   ├── 20_store_gog.sh         # Optional DRM-free GOG adapter (gogdl / lgogdownloader) & gamectl gog CLI
 │   ├── 21_gog_installer.sh     # Zero-login GOG offline installer extractor (innoextract .exe & MojoSetup .sh)
 │   ├── 30_store_epic.sh        # Epic Games adapter (native MIT gamectl-core engine or legendary fallback)
+│   ├── 31_epic_screamapi.sh    # Opt-in Epic ScreamAPI DLC unlocker with Anti-Cheat hard-stop & revert
 │   └── 40_store_amazon.sh      # Optional Amazon Prime Gaming adapter (nile) & gamectl amazon CLI
 ├── runners/
 │   ├── 40_wrappers.sh          # Wrapper config loader, developer profiler, and runtime wrapper command builder
@@ -59,7 +60,7 @@ src/
 │   ├── 51_remote_sync.sh       # SSH/Rsync & Rclone save synchronization and companion pull helpers
 │   ├── 52_inject_runtime.sh    # Offline GBE Fork injector and mod/OnlineFix DLL override setup
 │   ├── 53_process_hud.sh       # Running process controller HUD and log context preview
-│   └── 54_lan_mesh.sh          # P2P LAN mesh peer manager, gamectl lan-pull, & manifest 404 fallback
+│   └── 54_lan_mesh.sh          # P2P LAN mesh peer manager, lan-pull, lan-share & manifest 404 fallback
 ├── diagnostics/
 │   └── 60_doctor.sh            # 8-layer system & GPU health diagnostics and cached query_protondb
 ├── tui/
