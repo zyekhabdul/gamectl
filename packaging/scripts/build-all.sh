@@ -16,6 +16,9 @@ cd "$ROOT_DIR"
 if [ -f "$ROOT_DIR/scripts/build-depot-dl.sh" ]; then
     ./scripts/build-depot-dl.sh --check >/dev/null 2>&1 || ./scripts/build-depot-dl.sh
 fi
+if [ -f "$ROOT_DIR/scripts/build-core.sh" ]; then
+    ./scripts/build-core.sh --check >/dev/null 2>&1 || ./scripts/build-core.sh
+fi
 
 # 2. Debian / Ubuntu (.deb)
 echo ""
@@ -46,6 +49,7 @@ echo "[ VERIFIED ] ALL PLATFORM PACKAGES SUCCESSFULLY BUILT:"
 echo "=================================================="
 ls -lh "$ROOT_DIR/bin/gamectl"
 ls -lh "$ROOT_DIR/bin/gamectl-depot-dl" 2>/dev/null || true
+ls -lh "$ROOT_DIR/bin/gamectl-core" 2>/dev/null || true
 ls -lh "$ROOT_DIR/packaging/debian"/*.deb 2>/dev/null || true
 ls -lh "$ROOT_DIR/packaging/arch/.SRCINFO"
 ls -lh "$ROOT_DIR/packaging/aur-git/.SRCINFO" 2>/dev/null || true

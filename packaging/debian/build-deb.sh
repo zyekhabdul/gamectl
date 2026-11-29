@@ -10,6 +10,9 @@ PROJECT_ROOT="$(cd "$DIST_DIR/../.." && pwd)"
 if [ -f "$PROJECT_ROOT/scripts/build-depot-dl.sh" ] && [ -d "$PROJECT_ROOT/crates/depot-dl" ]; then
     "$PROJECT_ROOT/scripts/build-depot-dl.sh" --check >/dev/null 2>&1 || "$PROJECT_ROOT/scripts/build-depot-dl.sh"
 fi
+if [ -f "$PROJECT_ROOT/scripts/build-core.sh" ] && [ -d "$PROJECT_ROOT/crates/gamectl-core" ]; then
+    "$PROJECT_ROOT/scripts/build-core.sh" --check >/dev/null 2>&1 || "$PROJECT_ROOT/scripts/build-core.sh"
+fi
 
 PKG_ARCH="all"
 if [ -f "$PROJECT_ROOT/bin/gamectl-depot-dl" ]; then
@@ -25,7 +28,7 @@ WORK_DIR="$DIST_DIR/build_deb/${PKG_NAME}_${PKG_VER}_${PKG_ARCH}"
 
 echo "==> Building Debian (.deb) package for $PKG_NAME v$PKG_VER ($PKG_ARCH)..."
 rm -rf "$DIST_DIR/build_deb"
-[ "$PKG_ARCH" != "all" ] && rm -f "$DIST_DIR/${PKG_NAME}_${PKG_VER}_all.deb"
+rm -f "$DIST_DIR/${PKG_NAME}_"*.deb
 mkdir -p "$WORK_DIR/DEBIAN"
 mkdir -p "$WORK_DIR/usr/bin"
 mkdir -p "$WORK_DIR/usr/share/bash-completion/completions"
@@ -61,6 +64,10 @@ chmod 755 "$WORK_DIR/usr/bin/gamectl"
 if [ -f "$PROJECT_ROOT/bin/gamectl-depot-dl" ]; then
     cp "$PROJECT_ROOT/bin/gamectl-depot-dl" "$WORK_DIR/usr/bin/gamectl-depot-dl"
     chmod 755 "$WORK_DIR/usr/bin/gamectl-depot-dl"
+fi
+if [ -f "$PROJECT_ROOT/bin/gamectl-core" ]; then
+    cp "$PROJECT_ROOT/bin/gamectl-core" "$WORK_DIR/usr/bin/gamectl-core"
+    chmod 755 "$WORK_DIR/usr/bin/gamectl-core"
 fi
 ln -sf gamectl "$WORK_DIR/usr/bin/game"
 

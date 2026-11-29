@@ -34,14 +34,22 @@ sha256sums=('SKIP')
 prepare() {
     cd "$srcdir/$pkgname-$pkgver/crates/depot-dl"
     cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+    cd "$srcdir/$pkgname-$pkgver/crates/gamectl-core"
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
     cd "$srcdir/$pkgname-$pkgver"
     ./scripts/build.sh
-    cd crates/depot-dl
     export CARGO_TARGET_DIR=target
-    cargo build --frozen --release --bin gamectl-depot-dl
+    (
+        cd crates/depot-dl
+        cargo build --frozen --release --bin gamectl-depot-dl
+    )
+    (
+        cd crates/gamectl-core
+        cargo build --frozen --release --bin gamectl-core
+    )
 }
 
 package() {
@@ -50,6 +58,7 @@ package() {
     # Install standalone executable and shorthand alias
     install -Dm755 bin/gamectl "$pkgdir/usr/bin/gamectl"
     install -Dm755 crates/depot-dl/target/release/gamectl-depot-dl "$pkgdir/usr/bin/gamectl-depot-dl"
+    install -Dm755 crates/gamectl-core/target/release/gamectl-core "$pkgdir/usr/bin/gamectl-core"
     ln -sf gamectl "$pkgdir/usr/bin/game"
 
     # Install shell autocompletion

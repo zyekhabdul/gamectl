@@ -46,6 +46,30 @@
             mainProgram = "gamectl-depot-dl";
           };
         };
+        gamectlCore = pkgs.rustPlatform.buildRustPackage {
+          pname = "gamectl-core";
+          version = "0.1.0";
+
+          src = pkgs.lib.cleanSourceWith {
+            src = ./crates/gamectl-core;
+            filter = path: type:
+              (baseNameOf path != "target") && (pkgs.lib.cleanSourceFilter path type);
+          };
+
+          cargoLock = {
+            lockFile = ./crates/gamectl-core/Cargo.lock;
+          };
+
+          cargoBuildFlags = [ "--bin" "gamectl-core" ];
+
+          meta = with pkgs.lib; {
+            description = "MIT native Rust core engine for gamectl";
+            homepage = "https://github.com/zyekhabdul/gamectl";
+            license = licenses.mit;
+            platforms = platforms.linux;
+            mainProgram = "gamectl-core";
+          };
+        };
         gamectl = pkgs.stdenv.mkDerivation {
           pname = "gamectl";
           version = "1.5.0";
@@ -58,6 +82,7 @@
             cp bin/gamectl $out/bin/gamectl
             chmod +x $out/bin/gamectl
             ln -sf ${depotDl}/bin/gamectl-depot-dl $out/bin/gamectl-depot-dl
+            ln -sf ${gamectlCore}/bin/gamectl-core $out/bin/gamectl-core
             wrapProgram $out/bin/gamectl \
               --prefix PATH : "$out/bin:${pkgs.lib.makeBinPath runtimeDeps}"
             ln -sf gamectl $out/bin/game
@@ -84,6 +109,7 @@
           default = gamectl;
           inherit gamectl;
           depot-dl = depotDl;
+          gamectl-core = gamectlCore;
         };
 
         apps = {
@@ -92,6 +118,9 @@
           };
           depot-dl = flake-utils.lib.mkApp {
             drv = depotDl;
+          };
+          gamectl-core = flake-utils.lib.mkApp {
+            drv = gamectlCore;
           };
         };
       }
