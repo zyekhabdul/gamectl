@@ -4601,28 +4601,34 @@ EOF
         "$REPO_ROOT/bin/gamectl" install-gog "$t_dir/installers/bad.txt" 2>/dev/null && exit 1 || true
 
         # 2. Dry-run and real .exe install (plus gamectl import alias) with prefix/saves init & GOG discovery
+        "$REPO_ROOT/bin/gamectl" import --help | grep -Fq "import"
         "$REPO_ROOT/bin/gamectl" install-gog "$t_dir/installers/setup_sample_1.0.exe" --dry-run | grep -Fq "[DRY-RUN]"
         "$REPO_ROOT/bin/gamectl" install-gog "$t_dir/installers/setup_sample_1.0.exe" >/dev/null
         [ -f "$HOME/GOG Games/Sample GOG Offline/MyGame.exe" ]
         [ -d "$HOME/GOG Games/Sample GOG Offline/pfx/drive_c" ]
         [ -d "$HOME/GOG Games/Sample GOG Offline/saves" ]
 
-        "$REPO_ROOT/bin/gamectl" import "$t_dir/installers/setup_sample_1.0.exe" "$t_dir/imported_gog" >/dev/null
-        [ -f "$t_dir/imported_gog/MyGame.exe" ]
-        [ -d "$t_dir/imported_gog/saves" ]
-        [ -d "$t_dir/imported_gog/pfx/drive_c" ]
+        "$REPO_ROOT/bin/gamectl" import "$t_dir/installers/setup_sample_1.0.exe" "$t_dir/custom_lib/imported_gog" --title "Custom Imported GOG" >/dev/null
+        [ -f "$t_dir/custom_lib/imported_gog/MyGame.exe" ]
+        [ -d "$t_dir/custom_lib/imported_gog/saves" ]
+        [ -d "$t_dir/custom_lib/imported_gog/pfx/drive_c" ]
+        grep -Fxq "$t_dir/custom_lib" "$HOME/.config/gamectl/libraries"
 
         # 3. Symlink escape inside installer must fail
         INNO_EVIL_SYMLINK=1 "$REPO_ROOT/bin/gamectl" install-gog "$t_dir/installers/setup_sample_1.0.exe" "$t_dir/bad_out" 2>/dev/null && exit 1 || true
 
-        # 4. Real MojoSetup .sh extraction, +x grant, and scanner STORE=GOG
+        # 4. Real MojoSetup .sh extraction, +x grant, and scanner STORE=GOG + [GOG] badge
         "$REPO_ROOT/bin/gamectl" gog install-offline "$t_dir/installers/setup_linux_gog_1.2.sh" >/dev/null
         [ -x "$HOME/GOG Games/Real Linux GOG/start.sh" ]
         [ -d "$HOME/GOG Games/Real Linux GOG/saves" ]
-        local list_out
+        local list_out fmt_out
         list_out=$("$REPO_ROOT/bin/gamectl" --list)
-        grep -Fq '142050' <<< "$list_out" || exit 1
-        grep -Fq $'\tGOG' <<< "$list_out" || exit 1
+        printf '%s\n' "$list_out" | grep -E $'Sample GOG Offline.*\\[GOG\\].*\tGOG$' >/dev/null || exit 1
+        printf '%s\n' "$list_out" | grep -E $'Custom Imported GOG.*\\[GOG\\].*\tGOG$' >/dev/null || exit 1
+        printf '%s\n' "$list_out" | grep -E $'Real Linux GOG.*\\[GOG\\].*\tGOG$' >/dev/null || exit 1
+        fmt_out=$("$REPO_ROOT/bin/gamectl" list-formatted | sed -r 's/\x1B\[[0-9;]*[mK]//g')
+        printf '%s\n' "$fmt_out" | grep -E 'Custom Imported GOG.*\[GOG\]' >/dev/null || exit 1
+        printf '%s\n' "$fmt_out" | grep -E 'Real Linux GOG.*\[GOG\]' >/dev/null || exit 1
     )
 }
 run_test "GOG Offline Installer Extractor (innoextract & MojoSetup .sh)" test_gog_offline_installer_extractor_contract
@@ -4647,36 +4653,74 @@ test_p2p_lan_mesh_and_manifest_fallback_contract() {
         "$REPO_ROOT/bin/gamectl" peers add "thilin" | grep -Fq "thilin"
         "$REPO_ROOT/bin/gamectl" peers list | grep -Fxq "thilin"
 
-        cat <<EOF > "$t_dir/bin/ssh"
+        cat <<'EOF' > "$t_dir/bin/ssh"
 #!/usr/bin/env bash
-peer=""
-for a in "\$@"; do
-    case "\$a" in
+peer="" remote_cmd=""
+for a in "$@"; do
+    case "$a" in
         -*) ;;
         LogLevel=*|ConnectTimeout=*|BatchMode=*) ;;
-        *) peer="\$a"; break ;;
+        *)
+            if [ -z "$peer" ]; then peer="$a"
+            else remote_cmd="$a"; fi
+            ;;
     esac
 done
-[ "\$peer" = "thilin" ] || exit 1
+[ "$peer" = "thilin" ] || exit 1
+if [[ "$remote_cmd" == *"mkdir -p"* ]]; then
+    IFS= read -r mk_dir || true
+    if [ -n "$mk_dir" ]; then
+        [[ "$mk_dir" != /* ]] && mk_dir="$REMOTE_HOME/$mk_dir"
+        mkdir -p "$mk_dir"
+    fi
+    exit 0
+fi
 cat >/dev/null
-if [ "\${LAN_MODE:-game}" = "mf" ]; then
+if [ "${LAN_MODE:-game}" = "mf" ]; then
     printf 'ZIP\t/remote/cache/246100.zip\n'
 else
-    printf '246100\tBoson X\t%s\n' "$t_dir/peer_game"
+    printf '246100\tBoson X\t%s\n' "$PEER_GAME_DIR"
 fi
 EOF
+        export PEER_GAME_DIR="$t_dir/peer_game" REMOTE_HOME="$t_dir/remote_home"
+        mkdir -p "$REMOTE_HOME"
         cat <<EOF > "$t_dir/bin/rsync"
 #!/usr/bin/env bash
-src="" dst="" dry=0 skip_pfx=0
+dry=0 skip_pfx=0 skip_snaps=0 expect_ssh=0
+pos=()
 for a in "\$@"; do
+    if [ "\$expect_ssh" -eq 1 ]; then expect_ssh=0; continue; fi
     case "\$a" in
+        -e) expect_ssh=1 ;;
         -n|--dry-run) dry=1 ;;
         --exclude=pfx/) skip_pfx=1 ;;
-        thilin:*) src="\${a#thilin:}"; src="\${src%/}" ;;
-        /*) dst="\${a%/}" ;;
+        --exclude=.save_snapshots/) skip_snaps=1 ;;
+        -*) ;;
+        *) pos+=("\$a") ;;
     esac
 done
 [ "\$dry" -eq 1 ] && exit 0
+dst="\${pos[\${#pos[@]}-1]}"
+if [[ "\$dst" == thilin:* ]]; then
+    rdst="\${dst#thilin:}"; rdst="\${rdst%/}"
+    [[ "\$rdst" != /* ]] && rdst="\$REMOTE_HOME/\$rdst"
+    mkdir -p "\$rdst"
+    last_i=\$(( \${#pos[@]} - 1 ))
+    for ((i=0; i<last_i; i++)); do
+        s="\${pos[\$i]}"
+        s="\${s%/}"
+        if [ -f "\$s" ]; then
+            cp -a "\$s" "\$rdst/"
+        elif [ -d "\$s" ]; then
+            cp -a "\$s"/. "\$rdst/"
+            [ "\$skip_pfx" -eq 1 ] && rm -rf "\$rdst/pfx"
+            [ "\$skip_snaps" -eq 1 ] && rm -rf "\$rdst/.save_snapshots"
+        fi
+    done
+    exit 0
+fi
+src="\${pos[0]#thilin:}"; src="\${src%/}"
+dst="\${dst%/}"
 if [ "\$src" = "/remote/cache/246100.zip" ]; then
     mkdir -p "$t_dir/mf_stage"
     printf 'addappid(246100, 1, "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff")\n' > "$t_dir/mf_stage/246100.lua"
@@ -4709,6 +4753,48 @@ EOF
             [ -f "$z" ]
             validate_manifest_zip "$z" 246100 true
         ' _ "$REPO_ROOT" "$t_dir" || exit 1
+
+        # 4. WP43C: lan-share dry-run, default spaced title, ~/ normalization, full/manifest push, path guards & active-game guard
+        mkdir -p "$t_dir/local_boson/pfx" "$t_dir/local_boson/.save_snapshots" "$t_dir/home/.cache/gamectl"
+        printf 'Boson X\n' > "$t_dir/local_boson/.gamectl_title"
+        printf 'local_pfx\n' > "$t_dir/local_boson/pfx/user.reg"
+        printf 'snap\n' > "$t_dir/local_boson/.save_snapshots/s1"
+        printf 'PK_CACHED_MF' > "$t_dir/home/.cache/gamectl/246100.zip"
+
+        "$REPO_ROOT/bin/gamectl" lan-share "$t_dir/local_boson" thilin --target "$t_dir/remote_push" --dry-run | grep -Fq "[DRY-RUN]"
+        [ ! -d "$t_dir/remote_push" ]
+        "$REPO_ROOT/bin/gamectl" lan-share "$t_dir/local_boson" thilin --target "$t_dir/remote_push" >/dev/null
+        [ -x "$t_dir/remote_push/bosonx" ]
+        [ -f "$t_dir/remote_push/saves/save.dat" ]
+        [ ! -d "$t_dir/remote_push/pfx" ]
+        [ ! -d "$t_dir/remote_push/.save_snapshots" ]
+
+        # Default target with spaces ("Games/Boson X") and "~/" tilde normalization
+        "$REPO_ROOT/bin/gamectl" lan-share "$t_dir/local_boson" thilin >/dev/null
+        [ -x "$REMOTE_HOME/Games/Boson X/bosonx" ]
+        "$REPO_ROOT/bin/gamectl" lan-share "$t_dir/local_boson" thilin --target "~/Custom Dir/Boson X" >/dev/null
+        [ -x "$REMOTE_HOME/Custom Dir/Boson X/bosonx" ]
+        [ ! -e "$REMOTE_HOME/~" ]
+
+        # Negative path-traversal and shell-metacharacter guards
+        "$REPO_ROOT/bin/gamectl" lan-share "$t_dir/local_boson" thilin --target "../escape" 2>/dev/null && exit 1 || true
+        "$REPO_ROOT/bin/gamectl" lan-share "$t_dir/local_boson" thilin --target "/" 2>/dev/null && exit 1 || true
+        "$REPO_ROOT/bin/gamectl" lan-share "$t_dir/local_boson" thilin --target "-evil" 2>/dev/null && exit 1 || true
+        "$REPO_ROOT/bin/gamectl" lan-share "$t_dir/local_boson" thilin --target 'ok;rm' 2>/dev/null && exit 1 || true
+
+        "$REPO_ROOT/bin/gamectl" lan-share 246100 thilin --manifest-only --target "$t_dir/remote_mf" >/dev/null
+        [ -f "$t_dir/remote_mf/246100.zip" ]
+
+        sleep 30 &
+        local guard_pid=$!
+        mkdir -p "$t_dir/runtime/gamectl-$(id -u)/active_games"
+        printf 'PID=%s\nTITLE=Boson X\nDIR=%s\n' "$guard_pid" "$t_dir/local_boson" > "$t_dir/runtime/gamectl-$(id -u)/active_games/${guard_pid}.info"
+        local active_rc=0
+        "$REPO_ROOT/bin/gamectl" lan-share "$t_dir/local_boson" thilin --target "$t_dir/remote_blocked" 2>/dev/null || active_rc=$?
+        kill "$guard_pid" 2>/dev/null || true
+        wait "$guard_pid" 2>/dev/null || true
+        rm -f "$t_dir/runtime/gamectl-$(id -u)/active_games/${guard_pid}.info"
+        [ "$active_rc" -ne 0 ] && [ ! -d "$t_dir/remote_blocked" ]
 
         "$REPO_ROOT/bin/gamectl" peers remove "thilin" >/dev/null
         ! "$REPO_ROOT/bin/gamectl" peers list | grep -Fxq "thilin"
@@ -4894,9 +4980,154 @@ PY
             get_visible_store_filters
         ' _ "$REPO_ROOT") || exit 1
         [ "$active_out" = $'ALL\nSTEAM\nGOG\nEPIC\nSTANDALONE' ] || exit 1
+
+        # 4. Active filter validation resets hidden stores and empty library falls back to ALL + STANDALONE
+        local reset_out keep_out empty_out
+        reset_out=$(bash -c '
+            set -e
+            source "$1/src/core/00_header.sh"
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/steam/20_discovery.sh"
+            source "$1/src/stores/00_store_interface.sh"
+            source "$1/src/tui/70_dashboard.sh"
+            validate_visible_store_filter "AMAZON"
+        ' _ "$REPO_ROOT") || exit 1
+        [ "$reset_out" = "ALL" ] || exit 1
+
+        keep_out=$(bash -c '
+            set -e
+            source "$1/src/core/00_header.sh"
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/steam/20_discovery.sh"
+            source "$1/src/stores/00_store_interface.sh"
+            source "$1/src/tui/70_dashboard.sh"
+            validate_visible_store_filter "GOG"
+        ' _ "$REPO_ROOT") || exit 1
+        [ "$keep_out" = "GOG" ] || exit 1
+
+        mkdir -p "$t_dir/empty_home/.config/gamectl" "$t_dir/empty_home/.config/legendary" \
+                 "$t_dir/empty_home/.config/nile" "$t_dir/empty_home/.config/gogdl" "$t_dir/empty_runtime"
+        empty_out=$(HOME="$t_dir/empty_home" XDG_CONFIG_HOME="$t_dir/empty_home/.config" \
+            XDG_RUNTIME_DIR="$t_dir/empty_runtime" STEAM_ROOT="$t_dir/no_steam" \
+            LEGENDARY_CONFIG_PATH="$t_dir/empty_home/.config/legendary" \
+            NILE_CONFIG_PATH="$t_dir/empty_home/.config/nile" \
+            bash -c '
+                set -e
+                source "$1/src/core/00_header.sh"
+                source "$1/src/core/10_utils.sh"
+                source "$1/src/steam/20_discovery.sh"
+                source "$1/src/stores/00_store_interface.sh"
+                source "$1/src/tui/70_dashboard.sh"
+                get_visible_store_filters
+            ' _ "$REPO_ROOT") || exit 1
+        [ "$empty_out" = $'ALL\nSTANDALONE' ] || exit 1
     )
 }
 run_test "Dynamic Auto-Prune Multi-Store (Tab & Alt-S, WP43A)" test_wp43a_dynamic_store_auto_prune_contract
+
+# Test 47: WP43D — Epic ScreamAPI Provisioner, Anti-Cheat Hard-Stop, Inject, Overrides & Revert
+test_wp43d_epic_screamapi_contract() {
+    local t_dir
+    t_dir=$(mktemp -d "${TMPDIR:-/tmp}/gamectl_wp43d_scream_XXXXXX")
+    mkdir -p "$t_dir/home/.config/gamectl" "$t_dir/scream_src/release" "$t_dir/scream_store" \
+             "$t_dir/ac_game/EasyAntiCheat" "$t_dir/clean_game/Engine/Binaries/ThirdParty/EOS" "$t_dir/runtime"
+    (
+        trap 'rm -rf "$t_dir"' EXIT
+        export HOME="$t_dir/home" XDG_CONFIG_HOME="$t_dir/home/.config" XDG_RUNTIME_DIR="$t_dir/runtime"
+        export GAMECTL_SCREAMAPI_DIR="$t_dir/scream_store"
+
+        printf 'PROXY_X64_BYTES' > "$t_dir/scream_src/release/EOSSDK-Win64-Shipping.dll"
+        printf 'PROXY_X86_BYTES' > "$t_dir/scream_src/release/EOSSDK-Win32-Shipping.dll"
+        (cd "$t_dir/scream_src" && zip -q -r "$t_dir/scream_clean.zip" release)
+
+        python3 - "$t_dir/scream_evil.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as zf:
+    zf.writestr("../escape.dll", b"BAD")
+    zf.writestr("EOSSDK-Win64-Shipping.dll", b"PROXY")
+PY
+
+        local valid_sha bad_sha
+        valid_sha=$(sha256sum "$t_dir/scream_clean.zip" | awk '{print $1}')
+        bad_sha="0000000000000000000000000000000000000000000000000000000000000000"
+
+        # 1. Provisioner: dry-run, wrong SHA-256 rejection, zip-slip rejection, valid local install
+        "$REPO_ROOT/bin/gamectl" setup-screamapi --dry-run | grep -Fq "[DRY-RUN]"
+        "$REPO_ROOT/bin/gamectl" setup-screamapi --source "$t_dir/scream_clean.zip" --sha256 "$bad_sha" 2>/dev/null && exit 1 || true
+        "$REPO_ROOT/bin/gamectl" setup-screamapi --source "$t_dir/scream_evil.zip" 2>/dev/null && exit 1 || true
+        "$REPO_ROOT/bin/gamectl" setup-screamapi --source "$t_dir/scream_clean.zip" --sha256 "$valid_sha" >/dev/null
+        [ "$(cat "$t_dir/scream_store/EOSSDK-Win64-Shipping.dll")" = "PROXY_X64_BYTES" ]
+        [ "$(cat "$t_dir/scream_store/EOSSDK-Win32-Shipping.dll")" = "PROXY_X86_BYTES" ]
+
+        # 2. Anti-Cheat Hard-Stop refuses by default, preserves vanilla DLL, allows --force override
+        printf 'ORIG_AC_X64' > "$t_dir/ac_game/EOSSDK-Win64-Shipping.dll"
+        printf 'EAC_BIN' > "$t_dir/ac_game/EasyAntiCheat/EasyAntiCheat_EOS.exe"
+        "$REPO_ROOT/bin/gamectl" epic screamapi "$t_dir/ac_game" 2>/dev/null && exit 1 || true
+        [ "$(cat "$t_dir/ac_game/EOSSDK-Win64-Shipping.dll")" = "ORIG_AC_X64" ]
+        [ ! -f "$t_dir/ac_game/EOSSDK-Win64-Shipping_o.dll" ]
+        "$REPO_ROOT/bin/gamectl" epic screamapi "$t_dir/ac_game" --force >/dev/null
+        [ "$(cat "$t_dir/ac_game/EOSSDK-Win64-Shipping.dll")" = "PROXY_X64_BYTES" ]
+        [ "$(cat "$t_dir/ac_game/EOSSDK-Win64-Shipping_o.dll")" = "ORIG_AC_X64" ]
+
+        # 3. Clean game: dry-run no-op, real inject (_o.dll SSoT), idempotent re-inject, DLL overrides, and clean atomic revert
+        local eos_dir="$t_dir/clean_game/Engine/Binaries/ThirdParty/EOS"
+        printf 'ORIG_CLEAN_X64' > "$eos_dir/EOSSDK-Win64-Shipping.dll"
+        printf 'ORIG_CLEAN_X86' > "$eos_dir/EOSSDK-Win32-Shipping.dll"
+
+        "$REPO_ROOT/bin/gamectl" epic screamapi "$t_dir/clean_game" --dry-run | grep -Fq "[DRY-RUN]"
+        [ "$(cat "$eos_dir/EOSSDK-Win64-Shipping.dll")" = "ORIG_CLEAN_X64" ]
+        [ ! -f "$eos_dir/ScreamAPI.json" ]
+
+        "$REPO_ROOT/bin/gamectl" epic screamapi "$t_dir/clean_game" >/dev/null
+        [ "$(cat "$eos_dir/EOSSDK-Win64-Shipping_o.dll")" = "ORIG_CLEAN_X64" ]
+        [ "$(cat "$eos_dir/EOSSDK-Win32-Shipping_o.dll")" = "ORIG_CLEAN_X86" ]
+        [ "$(cat "$eos_dir/EOSSDK-Win64-Shipping.dll")" = "PROXY_X64_BYTES" ]
+        [ "$(cat "$eos_dir/EOSSDK-Win32-Shipping.dll")" = "PROXY_X86_BYTES" ]
+        [ ! -e "$eos_dir/EOSSDK-Win64-Shipping.dll.orig_gamectl" ]
+        jq -e '.entitlements.unlock_all == true and .catalog_items.unlock_all == true' "$eos_dir/ScreamAPI.json" >/dev/null
+
+        # Idempotent re-inject must preserve original *_o.dll bytes
+        "$REPO_ROOT/bin/gamectl" epic screamapi "$t_dir/clean_game" >/dev/null
+        [ "$(cat "$eos_dir/EOSSDK-Win64-Shipping_o.dll")" = "ORIG_CLEAN_X64" ]
+        [ "$(cat "$eos_dir/EOSSDK-Win32-Shipping_o.dll")" = "ORIG_CLEAN_X86" ]
+
+        local ov_active ov_reverted
+        ov_active=$("$REPO_ROOT/bin/gamectl" detect-overrides "$t_dir/clean_game")
+        grep -Fq "eossdk-win64-shipping=n,b" <<< "$ov_active" || exit 1
+        grep -Fq "eossdk-win32-shipping=n,b" <<< "$ov_active" || exit 1
+
+        "$REPO_ROOT/bin/gamectl" epic screamapi "$t_dir/clean_game" --revert >/dev/null
+        [ "$(cat "$eos_dir/EOSSDK-Win64-Shipping.dll")" = "ORIG_CLEAN_X64" ]
+        [ "$(cat "$eos_dir/EOSSDK-Win32-Shipping.dll")" = "ORIG_CLEAN_X86" ]
+        [ ! -f "$eos_dir/EOSSDK-Win64-Shipping_o.dll" ]
+        [ ! -f "$eos_dir/EOSSDK-Win32-Shipping_o.dll" ]
+        [ ! -f "$eos_dir/ScreamAPI.json" ]
+        ov_reverted=$("$REPO_ROOT/bin/gamectl" detect-overrides "$t_dir/clean_game")
+        [ -z "$ov_reverted" ] || exit 1
+
+        # 4. Anti-Recursion Guard: refuse if live DLL already equals proxy without *_o.dll
+        mkdir -p "$t_dir/recurse_game"
+        printf 'PROXY_X64_BYTES' > "$t_dir/recurse_game/EOSSDK-Win64-Shipping.dll"
+        "$REPO_ROOT/bin/gamectl" epic screamapi "$t_dir/recurse_game" 2>/dev/null && exit 1 || true
+        [ ! -e "$t_dir/recurse_game/EOSSDK-Win64-Shipping_o.dll" ]
+
+        # 5. All-or-Nothing Rollback: failure on 2nd DLL rolls back 1st DLL, *_o.dll, and ScreamAPI.json
+        if [ "$(id -u)" -ne 0 ]; then
+            mkdir -p "$t_dir/tx_game/a_x64" "$t_dir/tx_game/b_x86"
+            printf 'TX_ORIG_X64' > "$t_dir/tx_game/a_x64/EOSSDK-Win64-Shipping.dll"
+            printf 'TX_ORIG_X86' > "$t_dir/tx_game/b_x86/EOSSDK-Win32-Shipping.dll"
+            chmod 555 "$t_dir/tx_game/b_x86"
+            local tx_rc=0
+            "$REPO_ROOT/bin/gamectl" epic screamapi "$t_dir/tx_game" 2>/dev/null || tx_rc=$?
+            chmod 755 "$t_dir/tx_game/b_x86"
+            [ "$tx_rc" -ne 0 ] || exit 1
+            [ "$(cat "$t_dir/tx_game/a_x64/EOSSDK-Win64-Shipping.dll")" = "TX_ORIG_X64" ]
+            [ ! -e "$t_dir/tx_game/a_x64/EOSSDK-Win64-Shipping_o.dll" ]
+            [ ! -e "$t_dir/tx_game/a_x64/ScreamAPI.json" ]
+        fi
+    )
+}
+run_test "Epic ScreamAPI Provisioner, Anti-Cheat Hard-Stop, Overrides & Revert (WP43D)" test_wp43d_epic_screamapi_contract
 
 echo
 if [ "$FAILED_TESTS" -eq 0 ] && [ "$TOTAL_TESTS" -gt 0 ]; then
