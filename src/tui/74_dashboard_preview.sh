@@ -42,11 +42,13 @@ preview_dashboard() {
     command -v mangohud >/dev/null 2>&1 && w_hud="${UI_GREEN}[READY]${UI_RST}"
     command -v gamescope >/dev/null 2>&1 && w_scope="${UI_GREEN}[READY]${UI_RST}"
 
-    local sls_status="${UI_DIM}[N/A]${UI_RST}" steam_status="${UI_DIM}[IDLE]${UI_RST}"
+    local sls_status="${UI_DIM}[N/A]${UI_RST}" steam_status="${UI_DIM}[IDLE]${UI_RST}" steam_live=0
     local sls_cfg
     sls_cfg="$(get_sls_root 2>/dev/null || echo "$HOME/.config/SLSsteam")/config.yaml"
     [ -f "$sls_cfg" ] && sls_status="${UI_GREEN}[READY]${UI_RST}"
-    if pgrep -x steam >/dev/null 2>&1; then
+    if { declare -F _is_steam_client_running >/dev/null 2>&1 && _is_steam_client_running; } || \
+       { ! declare -F _is_steam_client_running >/dev/null 2>&1 && pgrep -x steam >/dev/null 2>&1; }; then
+        steam_live=1
         steam_status="${UI_GREEN}[RUNNING]${UI_RST}"
     fi
 
@@ -203,70 +205,83 @@ preview_dashboard() {
             echo "│ ${UI_BOLD}UNIFIED DOWNLOAD ENGINE & REAL-TIME TELEMETRY${UI_RST}"
             echo "${UI_BOX}╰───────────────────────────────────────────────────────╯${UI_RST}"
 
-            local st_count=0 steam_count=0
-            local dl_items=()
+            local st_active=0 st_paused=0
+            local steam_active=0 steam_paused=0 steam_offline=0 steam_update=0
+            local active_items=() paused_items=()
 
-            # Standalone downloads
-            shopt -s nullglob
-            for s_dir in "$run_dir"/depot_dl_*; do
-                [ -d "$s_dir" ] || continue
-                local s_base="${s_dir##*/}"
-                local s_pid="${s_base##*_}"
-                local s_rest="${s_base#depot_dl_}"
-                local s_aid="${s_rest%_*}"
-                [ -z "$s_aid" ] || [ -z "$s_pid" ] && continue
-                if ! [[ "$s_pid" =~ ^[0-9]+$ ]] || ! kill -0 "$s_pid" 2>/dev/null; then
-                    continue
-                fi
+            if declare -F collect_download_tasks >/dev/null 2>&1; then
+                local t_eng t_state t_aid t_title t_pct t_bytes t_ref t_meta
+                while IFS=$'\t' read -r t_eng t_state t_aid t_title t_pct t_bytes t_ref t_meta; do
+                    [ -n "$t_eng" ] || continue
+                    local raw_badge="${t_meta##*|}"
+                    if [ "$t_eng" = "Standalone" ]; then
+                        case "$t_state" in
+                            ACTIVE)
+                                st_active=$((st_active + 1))
+                                active_items+=("${UI_CYAN}$t_title${UI_RST} ${UI_GREEN}$t_pct${UI_RST} ${UI_DIM}(${raw_badge:-"[DOWNLOADING]"} $t_bytes - Standalone CDN)${UI_RST}")
+                                ;;
+                            PAUSED)
+                                st_paused=$((st_paused + 1))
+                                paused_items+=("${UI_CYAN}$t_title${UI_RST} ${UI_PURPLE}$t_pct${UI_RST} ${UI_DIM}([PAUSED] $t_bytes - Standalone CDN)${UI_RST}")
+                                ;;
+                        esac
+                    elif [ "$t_eng" = "Steam" ]; then
+                        case "$t_state" in
+                            ACTIVE)
+                                steam_active=$((steam_active + 1))
+                                active_items+=("${UI_CYAN}$t_title${UI_RST} ${UI_PURPLE}$t_pct${UI_RST} ${UI_DIM}([DOWNLOADING] $t_bytes - Steam Engine)${UI_RST}")
+                                ;;
+                            PAUSED)
+                                steam_paused=$((steam_paused + 1))
+                                paused_items+=("${UI_CYAN}$t_title${UI_RST} ${UI_PURPLE}$t_pct${UI_RST} ${UI_DIM}([PAUSED] $t_bytes - Steam Engine)${UI_RST}")
+                                ;;
+                            OFFLINE_QUEUE)
+                                steam_offline=$((steam_offline + 1))
+                                ;;
+                            UPDATE_PENDING)
+                                steam_update=$((steam_update + 1))
+                                ;;
+                        esac
+                    fi
+                done < <(collect_download_tasks --no-purge)
+            fi
 
-                local s_title="Standalone CDN Download"
-                local s_info="$s_dir/status.info"
-                local s_log="$s_dir/download.log"
-                if [ -f "$s_info" ]; then
-                    local i_title i_log
-                    i_title=$(grep -E '^TITLE=' "$s_info" | cut -d= -f2- || true)
-                    i_log=$(grep -E '^LOG_FILE=' "$s_info" | cut -d= -f2- || true)
-                    [ -n "$i_title" ] && s_title="$i_title"
-                    [ -n "$i_log" ] && [ -f "$i_log" ] && s_log="$i_log"
-                fi
+            local total_active=$((st_active + steam_active))
+            local steam_passive=$((steam_offline + steam_update))
+            local active_color="${UI_DIM}"
+            [ "$total_active" -gt 0 ] && active_color="${UI_BOLD}${UI_GREEN}"
+            local st_paused_note=""
+            [ "$st_paused" -gt 0 ] && st_paused_note=", $st_paused paused"
 
-                local s_prog s_pct s_bytes s_st
-                s_prog=$(get_depot_dl_progress "$s_log" "$s_pid" 2>/dev/null || printf "0%%\t0 MB / 0 MB\t[DOWNLOADING]\n")
-                IFS=$'\t' read -r s_pct s_bytes s_st <<< "$s_prog"
-                st_count=$((st_count + 1))
-                dl_items+=("${UI_CYAN}$s_title${UI_RST} ${UI_GREEN}$s_pct${UI_RST} ${UI_DIM}($s_bytes - Standalone CDN)${UI_RST}")
-            done
-
-            # Steam native downloads
-            local s_apps
-            s_apps="$(get_steam_primary_apps 2>/dev/null || echo "$HOME/.local/share/Steam/steamapps")"
-            for s_acf in "$s_apps"/appmanifest_*.acf; do
-                [ -f "$s_acf" ] || continue
-                local s_data
-                s_data=$(parse_acf_download_state "$s_acf" 2>/dev/null || true)
-                [ -z "$s_data" ] && continue
-                local a_id a_title a_status a_pct a_dl a_total a_flags a_dir a_path
-                IFS=$'\t' read -r a_id a_title a_status a_pct a_dl a_total a_flags a_dir a_path <<< "$s_data"
-                if [ "$a_status" = "[DOWNLOADING]" ] || [ "$a_status" = "[PAUSED]" ] || [ "$a_status" = "[UPDATE REQUIRED]" ]; then
-                    steam_count=$((steam_count + 1))
-                    local d_fmt t_fmt
-                    d_fmt=$(format_bytes "$a_dl")
-                    t_fmt=$(format_bytes "$a_total")
-                    dl_items+=("${UI_CYAN}$a_title${UI_RST} ${UI_PURPLE}$a_pct${UI_RST} ${UI_DIM}($d_fmt / $t_fmt - Steam Engine)${UI_RST}")
-                fi
-            done
-            shopt -u nullglob
-
-            local total_active=$((st_count + steam_count))
-            echo "  ${UI_CYAN}Active Downloads   ${UI_RST}: ${UI_BOLD}${UI_GREEN}$total_active active task(s)${UI_RST}"
-            echo "  ${UI_CYAN}Standalone Engine  ${UI_RST}: ${UI_BOLD}$st_count running${UI_RST} ${UI_DIM}(Direct CDN depot download)${UI_RST}"
-            echo "  ${UI_CYAN}Steam Client Engine${UI_RST}: ${UI_BOLD}$steam_count running/queued${UI_RST} ${UI_DIM}(ACF manifest telemetry)${UI_RST}"
+            echo "  ${UI_CYAN}Active Downloads   ${UI_RST}: ${active_color}$total_active active task(s)${UI_RST}"
+            echo "  ${UI_CYAN}Standalone Engine  ${UI_RST}: ${UI_BOLD}$st_active running${st_paused_note}${UI_RST} ${UI_DIM}(Direct CDN depot download)${UI_RST}"
+            if [ "$steam_live" -eq 0 ]; then
+                local steam_passive_note=""
+                [ "$steam_passive" -gt 0 ] && steam_passive_note=" • $steam_passive offline/pending ACF"
+                echo "  ${UI_CYAN}Steam Client Engine${UI_RST}: ${UI_DIM}0 running${UI_RST} ${UI_DIM}(Steam Client [IDLE]${steam_passive_note})${UI_RST}"
+            else
+                local steam_paused_note="" steam_update_note=""
+                [ "$steam_paused" -gt 0 ] && steam_paused_note=", $steam_paused paused"
+                [ "$steam_update" -gt 0 ] && steam_update_note=" • $steam_update update(s) pending"
+                echo "  ${UI_CYAN}Steam Client Engine${UI_RST}: ${UI_BOLD}$steam_active running${steam_paused_note}${UI_RST} ${UI_DIM}(Live ACF telemetry${steam_update_note})${UI_RST}"
+            fi
             echo
-            if [ "$total_active" -gt 0 ]; then
-                echo "  ${UI_BOLD}Active Tasks In Progress:${UI_RST}"
-                for item in "${dl_items[@]}"; do
-                    echo "  • $item"
-                done
+            if [ "${#active_items[@]}" -gt 0 ] || [ "${#paused_items[@]}" -gt 0 ]; then
+                if [ "${#active_items[@]}" -gt 0 ]; then
+                    echo "  ${UI_BOLD}Active Tasks In Progress:${UI_RST}"
+                    local item
+                    for item in "${active_items[@]}"; do
+                        echo "  • $item"
+                    done
+                fi
+                if [ "${#paused_items[@]}" -gt 0 ]; then
+                    [ "${#active_items[@]}" -gt 0 ] && echo
+                    echo "  ${UI_BOLD}Paused Tasks:${UI_RST}"
+                    local p_item
+                    for p_item in "${paused_items[@]}"; do
+                        echo "  • $p_item"
+                    done
+                fi
             else
                 echo "  ${UI_DIM}(No active downloads currently running in background)${UI_RST}"
             fi
