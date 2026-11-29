@@ -1,24 +1,24 @@
-# IDEAS: SOVEREIGN IN-GAMEPLAY TOOLKIT (CHEAT ENGINE & RUNTIME CONTROL)
+# IDEAS: SOVEREIGN IN-GAMEPLAY, CROSS-PLATFORM WINDOWS & MULTI-STORE BACKLOG
 
-- **Status**: `IDEATION / BACKLOG`
-- **Target Scope**: Cross-Store (`Steam`, `GOG`, `Epic`, `Amazon`, `Standalone`)
+- **Status**: `IDEATION / SINGLE MASTER HUB`
+- **Target Scope**: Cross-Platform (`Linux Native / Proton / SteamOS` & `Windows 10/11 / Handhelds`) & Cross-Store (`Steam`, `GOG`, `Epic`, `Amazon`, `Standalone`)
 - **Governing Charter**: [`docs/SOVEREIGN_ORIGINAL_PURPOSE.md`](SOVEREIGN_ORIGINAL_PURPOSE.md)
-- **Active Roadmap Guard**: Dokumen ini terpisah dari [`PLAN.md`](../PLAN.md) agar tidak mengganggu eksekusi Work Packet aktif (WP43: Auto-Prune TUI, GOG Import, LAN-Share, Epic ScreamAPI).
+- **Consolidation Role**: Menyatukan backlog aktif yang belum dieksekusi dari in-gameplay Linux, pembaruan [`RFC_WINDOWS_SUPPORT.md`](archive/RFC_WINDOWS_SUPPORT.md) menuju **Shared Rust Core**, serta sisa backlog [`RFC_MULTISTORE_SUPPORT.md`](archive/RFC_MULTISTORE_SUPPORT.md) (`Store-Aware Action Palette`). Terpisah dari [`PLAN.md`](../PLAN.md) agar Work Packet aktif tetap terisolasi.
 
 ---
 
 ## 1. Executive Summary
 
-Saat ini `gamectl` sudah sangat matang pada fase **pre-launch** (multi-store discovery, `gamectl-depot-dl` / `gamectl-core`, GBE Fork injection, SteamStub unpacker, Wine/Proton prefix isolation, wrapper, dan 3-slot save snapshot) serta **post-exit** (watchdog `wineserver -w`, governor restore, exit event sync, remote save sync). Namun, siklus hidup tersebut masih memiliki celah pada fase **in-gameplay** saat proses game sedang aktif berjalan.
+Setelah WP43 (`43A-43D`) tuntas, `gamectl` sudah matang pada fase **pre-launch** (multi-store discovery, `gamectl-depot-dl` / `gamectl-core`, GOG offline `import`, LAN mesh `lan-pull`/`lan-share`, GBE Fork, opt-in ScreamAPI, SteamStub unpacker, Wine/Proton prefix isolation, wrapper, dan 3-slot save snapshot) serta **post-exit** (watchdog `wineserver -w`, governor restore, exit event sync, remote save sync). Tiga peluang pengembangan besar berikutnya disatukan di dokumen ini:
+1. **In-Gameplay Toolkit & Modern Runtime Stack (Linux)**: Memory engine setara Cheat Engine, kontrol sesi hidup (`SIGSTOP`/`SIGCONT`, trainer in-prefix), serta stack modern `lsfg-vk`, `OptiScaler`, `vkBasalt`, `NTSync`, `Wine-Wayland`, `HDR`, dan `Proton-CachyOS`.
+2. **Cross-Platform Windows Support (Shared Rust Core)**: Menggantikan rancangan lama [`RFC_WINDOWS_SUPPORT.md`](archive/RFC_WINDOWS_SUPPORT.md) (yang masih mengandalkan `DepotDownloader.exe` .NET dan logika berat PowerShell 5.1) dengan **Shared Rust Engine** (`crates/gamectl-core`) + frontend tipis, Win32 Job Objects, `gamectl-mem.exe` terisolasi dari Windows Defender, dan dukungan handheld Windows (ROG Ally / Legion Go / MSI Claw).
+3. **Multi-Store UX Completion**: Menutup sisa item dari [`RFC_MULTISTORE_SUPPORT.md`](archive/RFC_MULTISTORE_SUPPORT.md) berupa **Store-Aware Action Palette** di Library TUI.
 
-Menambahkan kapabilitas setara Cheat Engine dan kontrol runtime in-gameplay mengubah `gamectl` dari sekadar *game manager & launcher* menjadi **Sovereign Single-Player Gaming Cockpit** lintas seluruh store tanpa melanggar prinsip *"Zero Bloat, Maximum Sovereignty"*:
-- Berjalan ringan via CLI/TUI (`fzf` + native Rust optional binary) tanpa aplikasi GUI berat atau browser runtime.
-- Bekerja seragam untuk game **Steam, GOG, Epic, Amazon, maupun Standalone** karena menargetkan proses runtime aktif (`active_games/*.info`) dan direktori prefix terisolasi (`$GAME_DIR/pfx`).
-- Dibatasi secara tegas untuk skenario **single-player / offline** dengan gerbang **Anti-Cheat Hard-Stop** dan **Auto Save-Snapshot**.
+Seluruh ide tetap tunduk pada prinsip *"Zero Bloat, Maximum Sovereignty"* dan ruang lingkup **single-player / offline** dengan **Anti-Cheat Hard-Stop** serta **Auto Save-Snapshot**.
 
 ---
 
-## 2. Analisis Fitur Lengkap (7 Domain In-Gameplay)
+## 2. Analisis Fitur Lengkap (9 Domain — Linux, Windows & Multi-Store)
 
 ### Domain A — Memory Scanner & Live Value Control (Cheat Engine Core)
 
@@ -219,6 +219,56 @@ Menambahkan kapabilitas setara Cheat Engine dan kontrol runtime in-gameplay meng
 
 ---
 
+### Domain H — Cross-Platform Windows Native Support (Shared Rust Core + Thin Frontend)
+
+#### 21. Shared Rust Cross-Platform Engine (`crates/gamectl-core`) + Thin Frontend
+- **Deskripsi**: Memperbarui rancangan awal [`RFC_WINDOWS_SUPPORT.md`](archive/RFC_WINDOWS_SUPPORT.md) (yang ditulis sebelum [`crates/gamectl-core/`](../crates/gamectl-core/) ada dan masih bergantung pada `DepotDownloader.exe` .NET serta logika berat PowerShell 5.1). Dengan **Shared Rust Engine** target `x86_64-pc-windows-msvc`, satu codebase Rust melayani downloader, Epic/GOG/Steam adapter, playtime tracker, Phone Mini-Deck (`gamectl remote`), serta paritas 100% layout data portabel (`steam_appid.txt`, `steam_settings/`, `./saves/`, dan **NTFS Directory Junction** tanpa hak Administrator) untuk dual-boot atau drive eksternal Linux/Windows.
+- **Cakupan Platform**: Windows 10 & Windows 11 (`x64`) berdampingan penuh dengan Linux.
+- **Titik Integrasi `gamectl`**:
+  - [`crates/gamectl-core/`](../crates/gamectl-core/) + [`scripts/build-core.sh`](../scripts/build-core.sh) (sudah mendukung `--target` cross-compile) + wrapper tipis `gamectl.cmd` / `gamectl.ps1` (kompatibel PowerShell 5.1 + `fzf.exe`).
+- **Caveat Teknis**:
+  - Menghindari ketergantungan .NET runtime, Git Bash/MSYS2 (`fork()` penalty), maupun kompilasi C# `Add-Type` saat runtime yang rawan memicu latensi dan alert SmartScreen.
+
+#### 22. Win32 Native Process Control (`Job Objects`, `NtSuspendProcess`, Direct PE)
+- **Deskripsi**: Menghadirkan paritas fitur runtime Linux di lingkungan Win32 native:
+  - **Win32 Job Objects** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`): paritas `cgroups v2` untuk memutus bersih seluruh tree child process (crash reporter, launcher pembantu) saat game ditutup.
+  - **Instant Pause / Resume**: `NtSuspendProcess` / `NtResumeProcess` (`ntdll.dll`) sebagai padanan `SIGSTOP`/`SIGCONT`.
+  - **Memory Trait Backend (`MemoryBackend`)**: `OpenProcess` + `VirtualQueryEx` + `ReadProcessMemory` / `WriteProcessMemory` di binary opsional terpisah `gamectl-mem.exe` (pola `game-cheetah` / `CrySearch`).
+  - **Zero-Friction Trainers**: Karena seluruh proses berjalan dalam 1 OS namespace tanpa container Wine prefix, trainer native (`FLiNG`, `Cheat Engine`, `Aurora`, `WeMod`) dapat langsung attach atau diluncurkan bersama game.
+- **Cakupan Platform**: Windows Native (`Win32 PE`).
+- **Titik Integrasi `gamectl`**:
+  - Abstraksi trait lintas OS di engine Rust agar perilaku CLI/TUI (`launch`, `ps`, `pause`, `mem`) seragam antara Linux dan Windows.
+- **Caveat Teknis**:
+  - Wajib mengisolasi kode `WriteProcessMemory`/`NtSuspendProcess` ke binary opsional terpisah (`gamectl-mem.exe`) agar binary launcher utama tidak terkena false-positive Windows Defender.
+
+#### 23. Windows Handheld & Performance Stack (`G-Helper`/TDP, `Lossless Scaling`, `Special K`, `OptiScaler`, `RTSS`)
+- **Deskripsi**: Integrasi ringan untuk pengguna desktop Windows dan handheld Windows (ROG Ally, Lenovo Legion Go, MSI Claw):
+  - **Per-Game Power Plan / TDP Hook**: mengubah profil daya / TDP saat launch dan mengembalikannya saat game exit (paritas penuh CPU scaling governor switching di [`src/runners/50_launcher.sh`](../src/runners/50_launcher.sh)), meniru filosofi zero-bloat `G-Helper`.
+  - **Drop-In DLL Staging & Revert**: di Windows, loader DLL otomatis memuat `dxgi.dll`/`dinput8.dll`/`winhttp.dll`/`EOSSDK-Win*-Shipping.dll` di folder game tanpa perlu `WINEDLLOVERRIDES`, menyederhanakan staging + `--revert` untuk `OptiScaler`, `Special K`, `GBE Fork`, dan `ScreamAPI`.
+  - **Hub & Frame-Gen Hooks**: shortcut dan CLI launch yang bersih untuk **Windows 11 Xbox Full Screen Experience (FSE)**, **Playnite**, **Lossless Scaling**, dan profil **RTSS** frame-cap.
+- **Cakupan Platform**: Windows 10/11 Desktop & Handheld.
+- **Titik Integrasi `gamectl`**:
+  - Staging template bersama dan profil per-game portabel (`$gdir/.wrappers` / `$gdir/.cheats.json`).
+- **Caveat Teknis**:
+  - Kontrol TDP tingkat hardware spesifik vendor (ASUS/Lenovo) sebaiknya berstatus hook opsional ke CLI/API lokal yang ada (`G-Helper` / `Handheld Companion` / `powercfg`) agar inti `gamectl` tetap portabel.
+
+---
+
+### Domain I — Multi-Store TUI UX Backlog (Sisa `RFC_MULTISTORE_SUPPORT.md`)
+
+#### 24. Store-Aware Action Palette di Library TUI (`src/tui/70_dashboard.sh`)
+- **Deskripsi**: Menutup satu item UX yang tersisa dari [`RFC_MULTISTORE_SUPPORT.md`](archive/RFC_MULTISTORE_SUPPORT.md#L110-L112) setelah WP38-WP43 selesai: menyediakan action palette kontekstual berdasarkan store game yang dipilih di `library_menu` (`Ctrl-A` atau menu aksi item), selain aksi umum (`Launch`, `Save Snapshots`, `Wrappers`):
+  - **GOG**: `Verify Files`, `Sync GOG Cloud Saves`, `Launch Standalone`.
+  - **Epic**: `Sync Epic Cloud Saves`, `Opt-in ScreamAPI (DLC Unlock / Revert)`, `Launch via Proton`.
+  - **Steam / Standalone**: `GBE Inject`, `SteamStub Audit/Unpack`, `Prefix Tools (pfx)`, `Dev Profiler`.
+- **Cakupan Platform**: Lintas semua store (`STEAM`, `GOG`, `EPIC`, `AMAZON`, `STANDALONE`).
+- **Titik Integrasi `gamectl`**:
+  - [`src/tui/70_dashboard.sh`](../src/tui/70_dashboard.sh) + [`src/stores/00_store_interface.sh`](../src/stores/00_store_interface.sh) + [`src/stores/31_epic_screamapi.sh`](../src/stores/31_epic_screamapi.sh).
+- **Caveat Teknis**:
+  - Tetap menjaga batasan `<600 LOC` di `70_dashboard.sh` (saat ini 592 LOC -> tempatkan helper palette di `72_store_tui.sh` yang masih 194 LOC).
+
+---
+
 ## 3. Inovasi Lanjutan / Differentiators (Keunggulan Unik gamectl)
 
 Delapan inovasi berikut memanfaatkan fondasi arsitektur `gamectl` (`cgroups v2`, `gamectl-core` Rust, `14_saves.sh`, GBE Fork, dan `54_lan_mesh.sh`) untuk memecahkan masalah nyata gamer Linux tanpa membebani core runtime:
@@ -300,50 +350,62 @@ Cheat Engine bukan satu-satunya rujukan; berikut peta proyek open-source dan too
 | **`Limo`** | C++/Qt Linux Mod Manager | Pola Staging Directory + Deployer native tanpa Wine MO2/Vortex | Referensi arsitektur Domain F (Item 15) |
 | **`Ludusavi`** | Rust Save Backup | Basis data & heuristik path savegame lintas store & Wine prefix | Sudah diadopsi sebagian di `14_saves.sh`, diperluas `save-diff` |
 | **`MangoHud`** & **`gpu-screen-recorder`** | Native Overlay & Capture | OSD telemetri performa & instant replay NVENC/VAAPI ber-overhead rendah | Integrasi wrapper & hook opsional klip 30 detik |
+| **`Playnite`** & **`Xbox FSE`** | Windows Hub / OS Mode | Fullscreen controller hub & pengurangan background bloat di handheld Win11 | Benchmark UX & target integrasi shortcut Windows (Domain H) |
+| **`G-Helper`** & **`Handheld Companion`** | Windows Handheld Utilities | Kontrol TDP, fan curve, virtual controller & radial overlay zero-bloat | Referensi Per-Game Power/TDP Hook di Windows (Item 23) |
+| **`Lossless Scaling`** & **`RTSS`** | Windows Frame-Gen & Limiter | Universal frame generation native + frame-pacing limiter standar emas | Adapter/profil opsional Windows stack (Item 23) |
+| **`CrySearch`** & **`ReClass.NET`** | Open-Source Win32 RE | Memory scanner/debugger modern & pemetaan struct memori live Win32 | Referensi Win32 `MemoryBackend` & Struct Neighbor Explorer |
+| **`WeMod` / `PLITCH` / `Aurora` / `FLiNG`** | Windows Trainer Hubs | UX one-click toggle & mobile companion app berbayar (`WeMod`/`PLITCH`) | Validasi `gamectl remote` (lokal & gratis) + zero-friction Win32 launch |
 
 > **Prinsip Adopsi** ([`docs/SOVEREIGN_ORIGINAL_PURPOSE.md`](SOVEREIGN_ORIGINAL_PURPOSE.md)): Mengadopsi *pola kerja* dan menyediakan *adapter opsional* tidak berarti mewajibkan pemasangan GUI berat (Qt/GTK/Electron) ke dalam runtime inti `gamectl`.
 
 ---
 
-## 5. Matriks Komparasi & Kendala Teknis Linux
+## 5. Matriks Komparasi & Kendala Teknis (Linux & Windows)
 
-### 5.1 Perbandingan Mekanisme Native Linux ELF vs Windows (Proton/Wine)
+### 5.1 Perbandingan Mekanisme Native Linux ELF vs Proton/Wine vs Windows Native
 
-| Kapabilitas | Native Linux (ELF) | Windows via Proton / UMU / Wine | Catatan Arsitektur `gamectl` |
-| :--- | :--- | :--- | :--- |
-| **Target PID Resolution** | Langsung atau child dari wrapper script | Child `.exe` di dalam tree `umu-run`/`proton` | Wajib resolver PID aktual di `18_process_runtime.sh` |
-| **Memory Scan & Freeze** | `/proc/<pid>/maps` + `/proc/<pid>/mem` | `/proc/<pid>/maps` + `/proc/<pid>/mem` ke PID `.exe` | Bisa 100% seragam dari sisi host Linux |
-| **Trainer Eksternal (`.exe`)** | Tidak berlaku (gunakan `scanmem`/native) | `PROTON_REMOTE_DEBUG_CMD` atau in-prefix `WINEPREFIX="$gdir/pfx"` | Memakai `prepare_windows_runner_env()` |
-| **Pause / Resume** | `SIGSTOP` / `SIGCONT` (PID / cgroup) | `SIGSTOP` / `SIGCONT` (PID `.exe` / cgroup scope) | Native POSIX, zero external dependency |
-| **Speedhack** | `LD_PRELOAD` clock hook | `ceserver` / CE atau proxy DLL | Berbeda mekanisme antara ELF dan PE |
-| **Upscaling, Frame-Gen & Sync** | `vkBasalt` + `lsfg-vk` (Vulkan) | `OptiScaler` + `lsfg-vk` + `PROTON_USE_NTSYNC` + `Wine-Wayland` + `HDR` | Opt-in wrapper, probe `60_doctor.sh`, anti-cheat guarded |
-| **DLL / Lib Override** | `LD_PRELOAD` / `LD_LIBRARY_PATH` | `WINEDLLOVERRIDES` (`detect_dll_overrides`) | Pola backup/revert atomik sebelum mutasi |
-| **Save Checkpoint & Diff** | `$gdir/saves/` (`--reflink=auto`) | `$gdir/saves/` + `$gdir/pfx` (`collect_prefix_saves`) | Terlindungi 3-slot snapshot `14_saves.sh` |
+| Kapabilitas | Native Linux (ELF) | Windows via Proton / UMU / Wine | Windows Native (`Win32 PE`) | Catatan Arsitektur `gamectl` |
+| :--- | :--- | :--- | :--- | :--- |
+| **Target PID & Isolasi** | Child resolver + `cgroups v2` scope | Child `.exe` tree + `cgroups v2` scope | `CreateProcess` + **Win32 Job Objects** | Paritas teardown bersih tree proses |
+| **Memory Scan & Freeze** | `/proc/<pid>/maps` + `/proc/<pid>/mem` | `/proc/<pid>/maps` + `/proc/<pid>/mem` ke PID `.exe` | `OpenProcess` + `VirtualQueryEx` + `Read/WriteProcessMemory` | Trait `MemoryBackend` lintas OS (binary opsional) |
+| **Trainer Eksternal (`.exe`)** | Tidak berlaku (`scanmem`/native) | `PROTON_REMOTE_DEBUG_CMD` / in-prefix `pfx` | Langsung native dalam 1 OS namespace | Tanpa friksi container/prefix di Windows |
+| **Pause / Resume** | `SIGSTOP` / `SIGCONT` (PID / cgroup) | `SIGSTOP` / `SIGCONT` (PID `.exe` / cgroup) | `NtSuspendProcess` / `NtResumeProcess` | Setara quick-suspend konsol |
+| **Speedhack** | `LD_PRELOAD` clock hook | `ceserver` / CE atau proxy DLL | Proxy DLL / Win32 hook | Berbeda mekanisme antara ELF dan PE |
+| **Upscaling, Frame-Gen & Sync** | `vkBasalt` + `lsfg-vk` (Vulkan) | `OptiScaler` + `lsfg-vk` + `NTSync` + `Wayland` + `HDR` | **Lossless Scaling** + `OptiScaler` + `Special K` + `RTSS` | Opt-in wrapper & anti-cheat guarded |
+| **DLL / Lib Override** | `LD_PRELOAD` / `LD_LIBRARY_PATH` | `WINEDLLOVERRIDES` (`detect_dll_overrides`) | Drop-in DLL native (loader otomatis) | Pola backup/revert atomik sebelum mutasi |
+| **Save, Ephemeral & Linking** | `$gdir/saves/` + `fuse-overlayfs` / `--reflink=auto` | `$gdir/saves/` + `pfx` + `fuse-overlayfs` | `$gdir/saves/` + **NTFS Junction** (tanpa Admin) | Layout `./saves/` & `steam_settings/` identik |
 
-### 5.2 Lima Invarian Keamanan & Stabilitas (Guardrails Wajib)
+### 5.2 Tujuh Invarian Keamanan & Stabilitas (Guardrails Wajib Linux & Windows)
 
 1. **Anti-Cheat Hard-Stop Guard (Single-Player Only)**
-   - Mengikuti pola WP43D pada [`PLAN.md`](../PLAN.md), seluruh fitur memory attach, trainer launcher, speedhack, dan DLL injection (`OptiScaler`/mod) **wajib** menjalankan deteksi keras terhadap signature anti-cheat (`EasyAntiCheat`, `BattlEye`, `EOSAntiCheat`, `VAC`, `Vanguard`, `nProtect`, `Denuvo Anti-Cheat`).
+   - Mengikuti pola WP43D pada [`PLAN.md`](../PLAN.md), seluruh fitur memory attach, trainer launcher, speedhack, dan DLL injection (`OptiScaler`/mod/ScreamAPI) **wajib** menjalankan deteksi keras terhadap signature anti-cheat (`EasyAntiCheat`, `BattlEye`, `EOSAntiCheat`, `VAC`, `Vanguard`, `nProtect`, `Denuvo Anti-Cheat`).
    - Jika terdeteksi, `gamectl` melakukan **Hard-Stop default** untuk melindungi akun pengguna dari risiko ban permanen. Ruang lingkup fitur dibatasi tegas pada game **single-player / offline**.
 2. **Auto Save-Snapshot Gate**
    - Sebelum operasi write memori pertama, aktivasi freeze, peluncuran trainer `.exe`, atau modifikasi file save, `gamectl` wajib memicu backup snapshot via [`src/core/14_saves.sh`](../src/core/14_saves.sh) (`backup_save`) agar kerusakan progres dapat di-rollback instan.
-3. **Bubblewrap (`--sandbox`) Namespace Boundary**
+3. **Bubblewrap (`--sandbox`) Namespace Boundary (Linux)**
    - Mode `--sandbox` pada [`src/runners/42_graphics_isolation.sh`](../src/runners/42_graphics_isolation.sh#L373-L375) menggunakan `--unshare-user --unshare-ipc --unshare-pid`. Proses scanner dari host tidak dapat mengakses `/proc/<pid>/mem` lintas PID/user namespace terisolasi.
    - Solusi desain: tampilkan peringatan jelas saat game berjalan dengan `--sandbox`, sediakan opsi men-spawn tool di dalam namespace sandbox yang sama, atau anjurkan non-sandbox scope (`--scope`) untuk sesi modding/trainer.
-4. **Yama `ptrace_scope` & Diagnostic Probe**
+4. **Yama `ptrace_scope` & Diagnostic Probe (Linux)**
    - Banyak distro Linux mengaktifkan `kernel.yama.ptrace_scope=1`, yang hanya mengizinkan proses parent/ancestor melakukan attach ke proses target.
    - Posisi `gamectl` sebagai parent/launcher merupakan **keunggulan arsitektural**: jika engine scanner di-spawn sebagai proses anak/sibling terkontrol atau diberikan capability terukur, attach berjalan mulus tanpa harus melemahkan keamanan sistem secara global. Tambahkan probe `ptrace_scope` dan izin `/proc/<pid>/mem` di [`src/diagnostics/60_doctor.sh`](../src/diagnostics/60_doctor.sh).
 5. **Zero-Bloat & Budget Compliance**
    - Setiap modul Bash baru wajib menjaga batas `<600 LOC` ([`scripts/check_loc_budget.sh`](../scripts/check_loc_budget.sh)).
-   - Seluruh tool eksternal (`scanmem`, `PINCE`, `ceserver`, `OptiScaler`, `vkBasalt`, `lsfg-vk`, `gpu-screen-recorder`, trainer pihak ketiga) berstatus **opsional penuh**.
-   - Penambahan komponen Rust harus mempertahankan `unsafe_code = "deny"` di [`crates/gamectl-core/Cargo.toml`](../crates/gamectl-core/Cargo.toml) (atau mengisolasi syscall khusus pada crate opsional terpisah).
+   - Seluruh tool eksternal (`scanmem`, `PINCE`, `ceserver`, `OptiScaler`, `vkBasalt`, `lsfg-vk`, `gpu-screen-recorder`, `Lossless Scaling`, `Special K`, `RTSS`, trainer pihak ketiga) berstatus **opsional penuh**.
+   - Penambahan komponen Rust inti harus mempertahankan `unsafe_code = "deny"` di [`crates/gamectl-core/Cargo.toml`](../crates/gamectl-core/Cargo.toml) (isolasi Win32/memory syscall pada binary/crate opsional terpisah).
+6. **Windows Defender / SmartScreen False-Positive Isolation (Windows)**
+   - Binary unsigned di Windows yang mengimpor `WriteProcessMemory` atau `NtSuspendProcess` hampir pasti ditandai Windows Defender sebagai `HackTool:Win32/GameHack`.
+   - Solusi arsitektural mutlak: **jangan pernah** menggabungkan kode memory-write ke dalam `gamectl.exe` / `gamectl-core.exe` utama; isolasikan ke binary opsional terpisah (`gamectl-mem.exe`) agar launcher utama tetap bersih 100%.
+7. **Windows Kernel Anti-Cheat Service Audit (Windows)**
+   - Pada Windows, anti-cheat ring-0 (`vgk.sys` Vanguard, `BEDaisy.sys` BattlEye, `EasyAntiCheat`, `Ricochet`, `Javelin`) berjalan sebagai kernel driver dan dapat memonitor panggilan `OpenProcess` bahkan hanya untuk membaca memori.
+   - Sebelum attach memori atau DLL injection di Windows, engine wajib memeriksa **baik artefak di direktori game maupun status driver/service kernel aktif** (`sc query` / service enumeration).
 
 ---
 
 ## 6. Roadmap Bertahap (Tier 1 -> Tier 2 -> Tier 3)
 
-### Tier 1 — Foundation & Bridge (Quick Win, Zero Bloat di Core)
-Fokus membuka akses in-gameplay secepat mungkin dengan memanfaatkan komponen `gamectl` yang sudah ada:
+### Tier 1 — Foundation, Bridge & Multi-Store UX Polish (Quick Win, Zero Bloat di Core)
+Fokus membuka akses in-gameplay & menyempurnakan UX multi-store dengan memanfaatkan komponen `gamectl` yang sudah ada:
+- [ ] **Store-Aware Action Palette** (`src/tui/72_store_tui.sh` + `70_dashboard.sh`): menu aksi kontekstual per store (`GOG`, `Epic` termasuk ScreamAPI, `Steam/Standalone`).
 - [ ] **Real Child-PID Resolver** di `18_process_runtime.sh` (petakan PID wrapper Proton/UMU ke PID `.exe` / ELF aktual).
 - [ ] **Instant Pause / Resume** (`SIGSTOP` / `SIGCONT`) dari `53_process_hud.sh` dan CLI, termasuk opsi auto-pause focus/pre-sleep.
 - [ ] **In-Prefix Trainer Launcher** (`gamectl trainer` / `gamectl pfx run` + `PROTON_REMOTE_DEBUG_CMD`) menggunakan `prepare_windows_runner_env()`.
@@ -352,17 +414,19 @@ Fokus membuka akses in-gameplay secepat mungkin dengan memanfaatkan komponen `ga
 - [ ] **Multi-Channel Proton Manager** di `43_proton_manager.sh` (`GE-Proton` + `Proton-CachyOS`) dan **Playtime Tracker Dasar** (`START` + exit watchdog `50_launcher.sh` ke `playtime.json`).
 - [ ] **Anti-Cheat Hard-Stop Guard** + **Auto Save-Snapshot Gate** + probe `ptrace_scope` di `60_doctor.sh`.
 
-### Tier 2 — Native Sovereign TUI Memory Engine ("Cheat Engine Lite")
-Fokus menyediakan engine memory scanner ringan bawaan `gamectl` untuk TTY dan handheld:
+### Tier 2 — Native Sovereign TUI Memory Engine & Windows Shared Core
+Fokus menyediakan engine memory scanner ringan bawaan `gamectl` serta fondasi Windows berbasis Shared Rust Core:
 - [ ] Engine Rust ringan berbasis `/proc/<pid>/maps` + `/proc/<pid>/mem` (exact, unknown initial, increased/decreased, changed/unchanged, range, multi-type `i32/i64/f32/f64`, pola `game-cheetah`).
 - [ ] **Guided "Zero-Skill" Cheat Wizard**, **Live Struct Neighbor Explorer** (`+-256 byte` live table), dan **ON/OFF Cheat Toggles ala `DeckyTrainers`** di antarmuka `fzf` `53_process_hud.sh`.
 - [ ] Live value write & background freeze loop yang terhubung ke watchdog exit di `50_launcher.sh`.
 - [ ] **Build-Hash Verified `.cheats.json`** (`AppID + SHA-256 prefix binary`) dan **Offline Achievement Watcher** (membaca `achievements.json` GBE Fork).
+- [ ] **Windows Shared Core Bootstrap (`RFC_WINDOWS_SUPPORT` v2)**: kompilasi `crates/gamectl-core` target `x86_64-pc-windows-msvc`, wrapper tipis `gamectl.cmd`/`gamectl.ps1` (PS 5.1), Win32 Job Objects, dan paritas layout `./saves/` + NTFS Directory Junction.
 
-### Tier 3 — Full In-Gameplay Ecosystem
-Fokus menyempurnakan kedalaman fitur dan diferensiasi unik setara toolkit desktop modern:
+### Tier 3 — Full Cross-Platform In-Gameplay Ecosystem
+Fokus menyempurnakan kedalaman fitur dan diferensiasi unik lintas Linux & Windows:
 - [ ] **Pointer Chain & AOB Signature Scanner** + importer subset `.CT` (Cheat Engine XML) -> toggle ON/OFF di HUD & Phone Mini-Deck.
-- [ ] **Phone Companion Mini-Deck (`gamectl remote`)**: ephemeral HTTP/WebSocket micro-server + QR/PIN untuk kontrol tanpa Alt-Tab.
+- [ ] **Windows Memory & Handheld Parity (`gamectl-mem.exe` terpisah)**: Win32 `MemoryBackend` (`OpenProcess`/`Read/WriteProcessMemory`), `NtSuspendProcess`/`NtResumeProcess`, Kernel Anti-Cheat service audit, drop-in DLL staging (`OptiScaler`/`Special K`/`ScreamAPI`), dan Per-Game Power Plan / TDP Hook.
+- [ ] **Phone Companion Mini-Deck (`gamectl remote`)**: ephemeral HTTP/WebSocket micro-server + QR/PIN untuk kontrol tanpa Alt-Tab (Linux & Windows).
 - [ ] **Ephemeral CoW "Dirty-Run" Mode (`--ephemeral`)** via `fuse-overlayfs`/`btrfs` + **Save Time-Machine Branching** (`--reflink=auto`) + `gamectl save-diff`.
 - [ ] **Dynamic Speedhack** (`LD_PRELOAD` time-scale untuk ELF native & bridge Wine) + **Fullscreen / Handheld Hotkey IPC**.
 - [ ] **cgroups v2 Live Telemetry & `MemoryHigh` Anti-OOM Guard** + hook opsional **`gpu-screen-recorder`** klip 30 detik + **Macro/uinput Recorder**.
@@ -373,8 +437,9 @@ Fokus menyempurnakan kedalaman fitur dan diferensiasi unik setara toolkit deskto
 ## 7. Keputusan Desain Terbuka (Sebelum Promosi ke RFC / `PLAN.md`)
 
 Hal-hal berikut perlu diputuskan sebelum diangkat menjadi RFC implementasi resmi:
-1. **Penempatan Engine Memori Rust**: Apakah dimasukkan sebagai subcommand di [`crates/gamectl-core/`](../crates/gamectl-core/) (memanfaatkan `/proc/<pid>/mem` 100% safe Rust agar tetap patuh `unsafe_code = "deny"`), atau dipisah menjadi crate opsional `crates/gamectl-mem/` agar binary core tetap minimal.
+1. **Penempatan Engine Memori Rust (`gamectl-mem` vs `gamectl-core`)**: Memisahkan binary/crate `gamectl-mem` (Linux `/proc/<pid>/mem` + Windows `gamectl-mem.exe`) hampir pasti lebih unggul dibanding menggabung ke `gamectl-core` karena menjaga `unsafe_code = "deny"` di core sekaligus mencegah false-positive Windows Defender pada launcher utama.
 2. **Kompatibilitas Format Cheat Table**: Sejauh mana dukungan importer `.CT` diperlukan (hanya subset address/pointer/AOB statis ke `.cheats.json`, atau mendukung fitur lanjutan).
 3. **Mekanisme Hotkey Wayland / Gamescope**: Memilih pendekatan murni *compositor-delegated* (keybind desktop memanggil CLI IPC `gamectl live ...`) atau menyertakan listener opsional untuk gamepad chord di handheld (Steam Deck / ROG Ally).
 4. **Strategi CoW Filesystem (`--ephemeral` & Save Time-Machine)**: Menetapkan perilaku default pada filesystem non-Btrfs (`fuse-overlayfs` + `cp --reflink=auto` fallback) dan batas ukuran snapshot agar tidak memenuhi disk user.
 5. **Batas Keamanan `gamectl remote`**: Menjamin binding hanya ke interface lokal/LAN/Tailscale dengan ephemeral token/PIN sekali pakai dan auto-shutdown segera saat game exit.
+6. **Revisi Resmi `RFC_WINDOWS_SUPPORT.md`**: Apakah `docs/RFC_WINDOWS_SUPPORT.md` akan di-supersede langsung oleh kontrak baru berbasis Shared Rust Core (tanpa `DepotDownloader.exe` .NET) saat masuk fase implementasi Windows.
