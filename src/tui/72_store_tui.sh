@@ -95,6 +95,7 @@ tui_library_sync_actions() {
 # Compute active store filter tokens using Installed-or-Authenticated pruning (Packet 43A)
 get_visible_store_filters() {
     local -A store_counts=()
+    local total_games=0
     local _id _title _st _dir _bin c_store
     if declare -F scan_installed_games >/dev/null 2>&1; then
         while IFS=$'\t' read -r _id _title _st _dir _bin c_store; do
@@ -103,6 +104,7 @@ get_visible_store_filters() {
             c_store="${c_store:-STANDALONE}"
             c_store="${c_store^^}"
             store_counts["$c_store"]=$(( ${store_counts["$c_store"]:-0} + 1 ))
+            total_games=$((total_games + 1))
         done < <(scan_installed_games 2>/dev/null || true)
     fi
 
@@ -141,7 +143,7 @@ get_visible_store_filters() {
         printf '%s\n' "AMAZON"
     fi
 
-    if [ "${store_counts[STANDALONE]:-0}" -gt 0 ]; then
+    if [ "${store_counts[STANDALONE]:-0}" -gt 0 ] || [ "$total_games" -eq 0 ]; then
         printf '%s\n' "STANDALONE"
     fi
 }

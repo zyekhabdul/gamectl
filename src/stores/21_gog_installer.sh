@@ -168,7 +168,58 @@ _gog_init_windows_prefix() {
     return 0
 }
 
-# Offline GOG Installer Extractor: gamectl install-gog <setup.exe|installer.sh> [target_dir] [--title <name>] [--no-prefix] [--dry-run]
+_gog_register_library_parent() {
+    local target_dir="${1:-}"
+    [ -n "$target_dir" ] || return 0
+
+    local canon_target parent_dir canon_home
+    canon_target=$(realpath -m "$target_dir" 2>/dev/null || echo "$target_dir")
+    parent_dir="$(dirname "$canon_target")"
+    canon_home=$(realpath -m "$HOME" 2>/dev/null || echo "$HOME")
+
+    case "$parent_dir" in
+        /|/tmp|/var|/var/tmp|/home|"$canon_home"|"$HOME")
+            echo "[INFO] Note: '$canon_target' is outside standard library roots; add a dedicated library directory to ~/.config/gamectl/libraries." >&2
+            return 0
+            ;;
+    esac
+
+    local libs_file="$HOME/.config/gamectl/libraries"
+    local -a known=(
+        "$HOME/Games"
+        "$HOME/GOG Games"
+        "$HOME/.local/share/lutris/games"
+    )
+    if [ -n "${GAMECTL_LIBRARY_DIR:-}" ]; then
+        known+=("${GAMECTL_LIBRARY_DIR/#\~/$HOME}")
+    fi
+    if [ -f "$libs_file" ]; then
+        local line
+        while IFS= read -r line || [ -n "$line" ]; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            [ -z "$line" ] && continue
+            [[ "$line" =~ ^# ]] && continue
+            known+=("${line/#\~/$HOME}")
+        done < "$libs_file"
+    fi
+
+    local entry canon_entry
+    for entry in "${known[@]}"; do
+        [ -n "$entry" ] || continue
+        canon_entry=$(realpath -m "$entry" 2>/dev/null || echo "$entry")
+        if [ "$parent_dir" = "$canon_entry" ] || [ "$parent_dir" = "$entry" ]; then
+            return 0
+        fi
+    done
+
+    mkdir -p "$HOME/.config/gamectl" || return 0
+    printf '%s\n' "$parent_dir" >> "$libs_file"
+    echo "[INFO] Registered library path '$parent_dir' in $libs_file"
+    return 0
+}
+
+# Offline GOG Installer Extractor: gamectl import|install-gog <setup.exe|installer.sh> [target_dir] [--title <name>] [--no-prefix] [--dry-run]
 install_gog_offline() {
     local installer="" target_dir="" custom_title="" no_prefix=false is_dry_run=false
     while [ $# -gt 0 ]; do
@@ -183,7 +234,7 @@ install_gog_offline() {
             --dry-run|-n)
                 is_dry_run=true; shift ;;
             --help|-h)
-                echo "Usage: gamectl install-gog <setup.exe|installer.sh> [target_dir] [--title <name>] [--no-prefix] [--dry-run]"
+                echo "Usage: gamectl import|install-gog <setup.exe|installer.sh> [target_dir] [--title <name>] [--no-prefix] [--dry-run]"
                 return 0 ;;
             -*)
                 echo "[ERROR] Unknown option: $1" >&2
@@ -198,7 +249,7 @@ install_gog_offline() {
 
     if [ -z "$installer" ] || [ ! -f "$installer" ]; then
         echo "[ERROR] GOG installer file not found: ${installer:-<empty>}" >&2
-        echo "Usage: gamectl install-gog <setup.exe|installer.sh> [target_dir] [--title <name>] [--no-prefix]" >&2
+        echo "Usage: gamectl import|install-gog <setup.exe|installer.sh> [target_dir] [--title <name>] [--no-prefix] [--dry-run]" >&2
         return 1
     fi
 
@@ -289,6 +340,7 @@ install_gog_offline() {
         _gog_init_windows_prefix "$target_dir" "$gog_id"
     fi
 
+    _gog_register_library_parent "$target_dir"
     declare -F invalidate_scan_cache >/dev/null 2>&1 && invalidate_scan_cache || true
     echo "[VERIFIED] GOG offline install complete: '$gog_title' ($gog_id) -> $target_dir${detected_bin:+ [bin: $detected_bin]}"
     declare -F log_msg >/dev/null 2>&1 && log_msg "INFO" "GOG" "Installed offline GOG package '$gog_title' ($gog_id) to $target_dir" || true
