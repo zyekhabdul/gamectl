@@ -292,6 +292,15 @@ detect_depot_dl_asset() {
     esac
 }
 
+detect_core_asset() {
+    local arch="${GAMECTL_ARCH:-$(uname -m 2>/dev/null || echo unknown)}"
+    case "$arch" in
+        x86_64|amd64) printf '%s\n' "gamectl-core-linux-x86_64" ;;
+        aarch64|arm64) printf '%s\n' "gamectl-core-linux-aarch64" ;;
+        *) return 1 ;;
+    esac
+}
+
 verify_release_sha256() {
     local asset_name="$1" local_file="$2" sums_file="$3"
     [ -s "$sums_file" ] || return 0
@@ -303,6 +312,37 @@ verify_release_sha256() {
     [ "$actual" = "$expected" ]
 }
 
+install_release_binary() {
+    local bin_name="$1" asset_name="$2" label="$3" build_hint="$4" sums_file="$5"
+    if [ -z "$asset_name" ]; then
+        echo "[WARN] No prebuilt $bin_name release asset for architecture $(uname -m). Clone repo and run $build_hint." >&2
+        return 0
+    fi
+    local candidates=("$asset_name")
+    [ "$asset_name" = "${bin_name}-linux-x86_64" ] && candidates+=("$bin_name")
+    local bin_tmp dl_ok=false cand
+    bin_tmp="$(mktemp "$BIN_DIR/.${bin_name}.tmp.XXXXXX")"
+    for cand in "${candidates[@]}"; do
+        if curl -fsSL "$RELEASE_BASE_URL/$cand" -o "$bin_tmp" 2>/dev/null; then
+            if ! verify_release_sha256 "$cand" "$bin_tmp" "$sums_file"; then
+                echo "[ERROR] SHA256 mismatch for $cand from $RELEASE_BASE_URL" >&2
+                rm -f "$bin_tmp"
+                return 1
+            fi
+            chmod 0755 "$bin_tmp"
+            mv -f "$bin_tmp" "$BIN_DIR/$bin_name"
+            echo "[VERIFIED] $label installed ($cand): $BIN_DIR/$bin_name"
+            dl_ok=true
+            break
+        fi
+    done
+    rm -f "$bin_tmp" 2>/dev/null || true
+    if [ "$dl_ok" = false ]; then
+        echo "[WARN] Could not fetch prebuilt $bin_name from $RELEASE_BASE_URL; build from source with $build_hint." >&2
+    fi
+    return 0
+}
+
 # Install standalone binary and aliases
 if [ "$DRY_RUN" = true ]; then
     echo "[INFO] [DRY-RUN] Would install executable to: $BIN_DIR/gamectl"
@@ -311,12 +351,21 @@ if [ "$DRY_RUN" = true ]; then
         if [ -n "$SRC_DEPOT_DL" ] && [ -f "$SRC_DEPOT_DL" ]; then
             echo "[INFO] [DRY-RUN] Would install native depot downloader to: $BIN_DIR/gamectl-depot-dl"
         fi
+        if [ -n "${SRC_CORE_BIN:-}" ] && [ -f "$SRC_CORE_BIN" ]; then
+            echo "[INFO] [DRY-RUN] Would install native core engine to: $BIN_DIR/gamectl-core"
+        fi
     else
         dry_asset="$(detect_depot_dl_asset 2>/dev/null || true)"
         if [ -n "$dry_asset" ]; then
             echo "[INFO] [DRY-RUN] Would download native depot downloader ($dry_asset) to: $BIN_DIR/gamectl-depot-dl"
         else
             echo "[INFO] [DRY-RUN] No prebuilt gamectl-depot-dl asset for host arch; would build from source or skip."
+        fi
+        dry_core_asset="$(detect_core_asset 2>/dev/null || true)"
+        if [ -n "$dry_core_asset" ]; then
+            echo "[INFO] [DRY-RUN] Would download native core engine ($dry_core_asset) to: $BIN_DIR/gamectl-core"
+        else
+            echo "[INFO] [DRY-RUN] No prebuilt gamectl-core asset for host arch; would build from source or skip."
         fi
     fi
 else
@@ -341,36 +390,14 @@ else
         chmod +x "$BIN_DIR/gamectl"
         ln -sf "$BIN_DIR/gamectl" "$BIN_DIR/game"
         depot_asset="$(detect_depot_dl_asset 2>/dev/null || true)"
-        if [ -z "$depot_asset" ]; then
-            echo "[WARN] No prebuilt gamectl-depot-dl release asset for architecture $(uname -m). Clone repo and run ./scripts/build-depot-dl.sh." >&2
-        else
-            depot_candidates=("$depot_asset")
-            [ "$depot_asset" = "gamectl-depot-dl-linux-x86_64" ] && depot_candidates+=("gamectl-depot-dl")
-            depot_tmp="$(mktemp "$BIN_DIR/.gamectl-depot-dl.tmp.XXXXXX")"
-            sums_tmp="$(mktemp "${TMPDIR:-/tmp}/.gamectl-sums.tmp.XXXXXX")"
-            trap 'rm -f "$depot_tmp" "$sums_tmp"' EXIT
-            curl -fsSL "$RELEASE_BASE_URL/SHA256SUMS" -o "$sums_tmp" 2>/dev/null || rm -f "$sums_tmp"
-            dl_ok=false
-            for cand in "${depot_candidates[@]}"; do
-                if curl -fsSL "$RELEASE_BASE_URL/$cand" -o "$depot_tmp" 2>/dev/null; then
-                    if ! verify_release_sha256 "$cand" "$depot_tmp" "$sums_tmp"; then
-                        echo "[ERROR] SHA256 mismatch for $cand from $RELEASE_BASE_URL" >&2
-                        rm -f "$depot_tmp" "$sums_tmp"
-                        exit 1
-                    fi
-                    chmod 0755 "$depot_tmp"
-                    mv -f "$depot_tmp" "$BIN_DIR/gamectl-depot-dl"
-                    echo "[VERIFIED] Depot downloader installed ($cand): $BIN_DIR/gamectl-depot-dl"
-                    dl_ok=true
-                    break
-                fi
-            done
-            rm -f "$depot_tmp" "$sums_tmp"
-            trap - EXIT
-            if [ "$dl_ok" = false ]; then
-                echo "[WARN] Could not fetch prebuilt gamectl-depot-dl from $RELEASE_BASE_URL; build from source with ./scripts/build-depot-dl.sh." >&2
-            fi
-        fi
+        core_asset="$(detect_core_asset 2>/dev/null || true)"
+        sums_tmp="$(mktemp "${TMPDIR:-/tmp}/.gamectl-sums.tmp.XXXXXX")"
+        trap 'rm -f "$sums_tmp"' EXIT
+        curl -fsSL "$RELEASE_BASE_URL/SHA256SUMS" -o "$sums_tmp" 2>/dev/null || rm -f "$sums_tmp"
+        install_release_binary "gamectl-depot-dl" "$depot_asset" "Depot downloader" "./scripts/build-depot-dl.sh" "$sums_tmp"
+        install_release_binary "gamectl-core" "$core_asset" "Native core engine" "./scripts/build-core.sh" "$sums_tmp"
+        rm -f "$sums_tmp"
+        trap - EXIT
     fi
     echo "[VERIFIED] Binary installed: $BIN_DIR/gamectl (alias: $BIN_DIR/game)"
 fi

@@ -47,6 +47,14 @@ jobs:
           chmod +x bin/gamectl-depot-dl
           strip bin/gamectl-depot-dl || true
 
+      - name: Compile native Rust core engine (gamectl-core)
+        run: |
+          cargo build --locked --release --manifest-path crates/gamectl-core/Cargo.toml --bin gamectl-core
+          mkdir -p bin
+          cp -f crates/gamectl-core/target/release/gamectl-core bin/gamectl-core
+          chmod +x bin/gamectl-core
+          strip bin/gamectl-core || true
+
       - name: Build Debian (.deb) package
         run: bash packaging/debian/build-deb.sh
 
@@ -54,8 +62,10 @@ jobs:
         run: |
           mkdir -p dist-arch
           cp -f bin/gamectl-depot-dl "dist-arch/gamectl-depot-dl-linux-${{ matrix.arch }}"
+          cp -f bin/gamectl-core "dist-arch/gamectl-core-linux-${{ matrix.arch }}"
           if [ "${{ matrix.arch }}" = "x86_64" ]; then
             cp -f bin/gamectl-depot-dl dist-arch/gamectl-depot-dl
+            cp -f bin/gamectl-core dist-arch/gamectl-core
           fi
           cp -f packaging/debian/*.deb dist-arch/
 
@@ -102,6 +112,9 @@ jobs:
             dist/gamectl-depot-dl
             dist/gamectl-depot-dl-linux-x86_64
             dist/gamectl-depot-dl-linux-aarch64
+            dist/gamectl-core
+            dist/gamectl-core-linux-x86_64
+            dist/gamectl-core-linux-aarch64
             dist/*.deb
             dist/SHA256SUMS
           generate_release_notes: true
