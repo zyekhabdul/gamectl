@@ -218,8 +218,10 @@ epic_cli() {
             else
                 echo "[ERROR] Epic launch requires gamectl-core or legendary." >&2; return 1
             fi ;;
-        --help|-h|help) echo "Usage: gamectl epic <status|auth|search|download|sync|launch> [args...]" ;;
-        *) echo "[ERROR] Unknown epic subcommand '$action'. Usage: gamectl epic <status|auth|search|download|sync|launch> [args...]" >&2; return 1 ;;
+        screamapi)
+            epic_screamapi_inject "$@" ;;
+        --help|-h|help) echo "Usage: gamectl epic <status|auth|search|download|sync|launch|screamapi> [args...]" ;;
+        *) echo "[ERROR] Unknown epic subcommand '$action'. Usage: gamectl epic <status|auth|search|download|sync|launch|screamapi> [args...]" >&2; return 1 ;;
     esac
 }
 
@@ -276,3 +278,12 @@ fetch_epic_app_metadata() {
         [$dl, $disk, $dev, $dlc, $ver, "1"] | join("\u001f")
     ' 2>/dev/null
 }
+
+if [ -z "${GAMECTL_BUNDLED:-}" ] && [ -n "${BASH_SOURCE[0]:-}" ]; then
+    _epic_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+    if [ -f "$_epic_dir/31_epic_screamapi.sh" ]; then
+        # shellcheck source=/dev/null
+        source "$_epic_dir/31_epic_screamapi.sh"
+    fi
+    unset _epic_dir
+fi

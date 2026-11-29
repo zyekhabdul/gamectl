@@ -8,6 +8,7 @@ detect_dll_overrides() {
     local has_ue4ss=0
     local has_reframework=0
     local has_reshade=0
+    local has_screamapi=0
     local custom_overrides=""
 
     # 1. Check custom declarative .dll_overrides file
@@ -15,9 +16,9 @@ detect_dll_overrides() {
         custom_overrides=$(grep -v -E '^[[:space:]]*(#|$)' "$gdir/.dll_overrides" 2>/dev/null | tr '\n' ';' || true)
     fi
 
-    # 2. Scan root and subdirectories (up to depth 3) excluding runtime/save folders
+    # 2. Scan root and subdirectories (up to depth 5) excluding runtime/save folders
     local found_signatures
-    found_signatures=$(find "$gdir" -maxdepth 3 \( \
+    found_signatures=$(find "$gdir" -maxdepth 5 \( \
         -name "pfx" -o -name ".git" -o -name ".save_snapshots" -o -name "saves" \
     \) -prune -o \( \
         -iname "OnlineFix64.dll" -o -iname "OnlineFix.dll" -o -iname "dnet.dll" -o \
@@ -25,7 +26,8 @@ detect_dll_overrides() {
         -iname "BepInEx" -o -iname "doorstop_config.ini" -o -iname "winhttp.dll" -o \
         -iname "ue4ss" -o -iname "UE4SS.dll" -o -iname "dwmapi.dll" -o \
         -iname "dinput8.dll" -o \
-        -iname "ReShade.ini" -o -iname "dxgi.dll" \
+        -iname "ReShade.ini" -o -iname "dxgi.dll" -o \
+        -iname "ScreamAPI.json" -o -iname "EOSSDK-Win64-Shipping_o.dll" -o -iname "EOSSDK-Win32-Shipping_o.dll" \
     \) -print 2>/dev/null || true)
 
     if [ -n "$found_signatures" ]; then
@@ -44,6 +46,8 @@ detect_dll_overrides() {
                     has_reframework=1 ;;
                 reshade.ini|dxgi.dll)
                     has_reshade=1 ;;
+                screamapi.json|eossdk-win64-shipping_o.dll|eossdk-win32-shipping_o.dll)
+                    has_screamapi=1 ;;
             esac
         done <<< "$found_signatures"
     fi
@@ -51,7 +55,7 @@ detect_dll_overrides() {
     # Return empty string if no mod/OnlineFix signatures or custom overrides found
     if [ "$has_onlinefix" -eq 0 ] && [ "$has_bepinex" -eq 0 ] && \
        [ "$has_ue4ss" -eq 0 ] && [ "$has_reframework" -eq 0 ] && \
-       [ "$has_reshade" -eq 0 ] && [ -z "$custom_overrides" ]; then
+       [ "$has_reshade" -eq 0 ] && [ "$has_screamapi" -eq 0 ] && [ -z "$custom_overrides" ]; then
         return 0
     fi
 
@@ -70,6 +74,9 @@ detect_dll_overrides() {
     fi
     if [ "$has_reshade" -eq 1 ]; then
         detected_tokens="${detected_tokens:+${detected_tokens};}dxgi=n,b"
+    fi
+    if [ "$has_screamapi" -eq 1 ]; then
+        detected_tokens="${detected_tokens:+${detected_tokens};}eossdk-win64-shipping=n,b;eossdk-win32-shipping=n,b"
     fi
     if [ -n "$custom_overrides" ]; then
         detected_tokens="${detected_tokens:+${detected_tokens};}${custom_overrides}"
