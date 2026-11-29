@@ -67,8 +67,8 @@ Low memory use and fast startup are design goals. Publish measured values only w
 
 ## Core Capabilities
 
-- **Small Native Runtime**: Bash, `fzf`, `jq`, and a native Rust downloader; no embedded browser runtime.
-- **Dynamic Multi-Library & Multi-Store Discovery**: Automatically scans Steam (`libraryfolders.vdf` + ACF), optional GOG (`gogdl`/`lgogdownloader`), Epic (`legendary`), Amazon (`nile`), Lutris, and standalone directories (`~/Games/`, `~/.config/gamectl/libraries`, `GAMECTL_LIBRARY_DIRS`) without duplicate entries.
+- **Small Native Runtime**: Bash, `fzf`, `jq`, and native Rust helpers (`gamectl-depot-dl`, `gamectl-core`); no embedded browser runtime.
+- **Dynamic Multi-Library & Multi-Store Discovery**: Automatically scans Steam (`libraryfolders.vdf` + ACF), GOG (`gogdl`/`lgogdownloader` + offline `gamectl import`), Epic (`gamectl-core` / `legendary`), Amazon (`nile`), Lutris, and standalone directories (`~/Games/`, `~/.config/gamectl/libraries`, `GAMECTL_LIBRARY_DIRS`) without duplicate entries, with dynamic *Installed-or-Authenticated* tab pruning (`Tab` / `Alt-S`).
 - **Split-Pane Live Inspection & Event-Driven Exit Sync**: Left pane lists your library with ANSI status badges (`[RUNNING]`, `[CRASHED]`, `[EXITED]`); `fzf --listen` refreshes automatically when a game exits, surfaces missing ELF shared libraries and crash hints, and guards against stale selections.
 - **Standalone Steam Runtime (Scout) & Native Fallback (`gamectl setup-runtime`)**: Provisions Valve's Steam Runtime into `~/.local/share/gamectl/runtime/steam-runtime` with SHA-256 verification and tar traversal/link checks. Native Linux launches prioritize the standalone runtime before Steam installs (opt out with `native_runtime=host` or `GAMECTL_NATIVE_RUNTIME=host`).
 - **cgroups v2 Process Tree Isolation (`gamectl launch --scope`)**: Encapsulates game execution in a dedicated systemd user scope (`gamectl-<title>-<pid>`), terminating all background helpers (`winedevice.exe`, `explorer.exe`, crash reporters) atomically on exit with zero zombie processes.
@@ -80,7 +80,8 @@ Low memory use and fast startup are design goals. Publish measured values only w
 - **Modular Performance Wrappers**: On-the-fly toggle for `gamemoderun`, `mangohud`, `gamescope` dynamic FSR upscaling, and Mesa multithreaded GL via interactive dialogs (`<Ctrl-O>`) or CLI flags.
 - **LAN Multi-Identity & SteamID Manager (`gamectl set-id`)**: Generates deterministic 17-digit SteamID64 tokens and distinct LAN gamer tags to prevent co-op network collisions, with custom peer discovery (`custom_broadcasts.txt`).
 - **Standalone CDN Downloader (`gamectl download`)**: Uses manifest providers and native Rust streaming (`gamectl-depot-dl`) without requiring Steam Client, enforcing an engine-level DLC guard (`--allow-dlc` to opt in). Missing manifests, keys, or failed provisioning produce errors instead of switching clients.
-- **Optional Multi-Store Adapters & Unified Auth Hub (`gamectl auth`, `gamectl search-stores`)**: Integrates optional GOG (`gogdl`/`lgogdownloader`), Epic (`legendary`), and Amazon (`nile`) CLIs alongside Steam/Standalone, with offline-safe session checks and cross-store search (`GAME`/`DLC`/`DEMO`/`MOD`/`SOUNDTRACK`/`TOOL`/`APP`).
+- **Optional Multi-Store Adapters & Unified Auth Hub (`gamectl auth`, `gamectl search-stores`)**: Integrates native Epic OAuth/downloader (`gamectl-core` with `legendary` fallback), opt-in Epic DLC unlocking (`gamectl epic screamapi` with Anti-Cheat hard-stop and `--revert`), zero-login GOG offline installer extraction (`gamectl import`), optional GOG (`gogdl`/`lgogdownloader`) and Amazon (`nile`) CLIs, and cross-store search (`GAME`/`DLC`/`DEMO`/`MOD`/`SOUNDTRACK`/`TOOL`/`APP`).
+- **P2P LAN Mesh Sync (`gamectl peers`, `gamectl lan-pull`, `gamectl lan-share`)**: Discovers and transfers installed games or manifests across companion SSH peers over `rsync` with automatic 404 manifest fallback during downloads.
 - **Mod DLL Overrides & Local P2P Configuration (`gamectl mod-overrides`)**: Detects mod loaders and local compatibility files and prepares `WINEDLLOVERRIDES` without registering Steam entitlements.
 - **Headless GE-Proton Release Manager (`gamectl proton-*`)**: Fetches upstream GitHub releases, streams tarball installation directly into `~/.local/share/Steam/compatibilitytools.d/`, and prunes older versions safely.
 - **Wine Prefix Swiss Army Knife (`gamectl pfx`) & Wineserver Guard**: Dedicated maintenance toolkit (`winecfg`, `regedit`, `cmd`, `shell`, `winetricks`, `kill`, `clean`) with deterministic wineserver teardown (`wineserver -w` / `-k`) to eliminate registry lock contention.
@@ -325,9 +326,16 @@ gamectl search-stores "Hollow Knight"
 gamectl search-stores "Cyberpunk" --store gog
 
 # Store-specific CLI commands (optional CLIs: gogdl/lgogdownloader, legendary, nile):
-gamectl gog <status|auth|search|download|sync>
-gamectl epic <status|auth|search|download|sync|launch>
+gamectl gog <status|auth|search|download|sync|install-offline>
+gamectl import <setup.exe|installer.sh> [target_dir] [--title <name>] [--no-prefix]
+gamectl epic <status|auth|search|download|sync|launch|screamapi>
+gamectl setup-screamapi [--source <file|url>] [--sha256 <hex>]
 gamectl amazon <status|auth|search|download|sync>
+
+# P2P LAN mesh companion peer transfers (SSH/rsync):
+gamectl peers [list|add <user@host>|remove <host>]
+gamectl lan-pull <appid|title> [peer] [--manifest-only] [--target <dir>] [--dry-run]
+gamectl lan-share <appid|title|dir> [peer] [--manifest-only] [--target <remote_dir>] [--dry-run]
 ```
 
 ### 9. Legacy Steam Bridge Commands (Explicit Opt-In)
@@ -412,7 +420,9 @@ gamectl/
 │   └── gamectl          # Monolithic standalone compiled executable (source-to-bundle)
 ├── completions/
 │   └── gamectl.bash     # Shell autocompletion script (Bash / Zsh)
-├── crates/depot-dl/     # Native Rust Valve CDN downloader (gamectl-depot-dl)
+├── crates/
+│   ├── depot-dl/        # Native Rust Valve CDN downloader (gamectl-depot-dl, GPL-2.0-only)
+│   └── gamectl-core/    # MIT native Rust core engine (gamectl-core: Epic OAuth/CDN)
 ├── docs/
 │   ├── ARCHITECTURE.md  # Deep dive into headless Linux game management architecture
 │   └── GUIDE.md         # Operational handbook, prefix isolation, and disaster recovery
@@ -421,6 +431,7 @@ gamectl/
 │   └── debian/          # Debian .deb packaging script
 ├── scripts/
 │   ├── build.sh         # Source-to-bundle deterministic compilation script
+│   ├── build-core.sh    # MIT native Rust core engine compiler (gamectl-core)
 │   ├── build-depot-dl.sh # Native Rust Steam CDN depot downloader compiler
 │   └── check_loc_budget.sh # Module LOC budget & legacy ratchet guard
 ├── src/
@@ -453,7 +464,7 @@ If `gamectl` freed your RAM, eliminated background browser bloat, or improved yo
 
 ## License & Legal Notice
 
-`gamectl` (Bash TUI/CLI, runtime wrappers, and packaging scripts) is distributed under the **MIT License**. See [LICENSE](LICENSE) for details.
+`gamectl` (Bash TUI/CLI, runtime wrappers, packaging scripts, and the native core engine `gamectl-core` in [crates/gamectl-core/](crates/gamectl-core/)) is distributed under the **MIT License**. See [LICENSE](LICENSE) for details.
 
 The companion native Rust depot downloader binary `gamectl-depot-dl` ([crates/depot-dl/](crates/depot-dl/)) is derived from `steam-depot-downloader-mod` and distributed separately under **GPL-2.0-only** (see [crates/depot-dl/Cargo.toml](crates/depot-dl/Cargo.toml)).
 

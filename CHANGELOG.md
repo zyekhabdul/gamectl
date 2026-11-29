@@ -16,6 +16,11 @@ All notable changes to `gamectl` are documented in this file according to [Keep 
 
 ### Changed
 - Extracted CLI usage output from `src/main.sh` into `src/core/05_cli_help.sh`, dropping `src/main.sh` below the 600 LOC budget cap and removing its legacy ceiling.
+- Unified live download task collection across `33_download_telemetry.sh`, `34_download_monitor.sh`, and `74_dashboard_preview.sh` (excluding already-installed games and separating Steam `IDLE` vs `RUNNING` and standalone PID telemetry).
+- Integrated `crates/gamectl-core` (`gamectl-core`) into GitHub Actions CI, multi-arch release workflows, piped `install.sh` (with `SHA256SUMS` verification), Debian `.deb`, Arch/AUR `PKGBUILD`, and `flake.nix`.
+
+### Fixed
+- Escaped POSIX single quotes and rejected newline/carriage-return control characters in `lan_pull` remote SSH queries (`src/runners/54_lan_mesh.sh`), with offline Test 44 isolation and apostrophe/metacharacter injection regression coverage.
 
 ## [1.5.0] - 2026-11-26
 
