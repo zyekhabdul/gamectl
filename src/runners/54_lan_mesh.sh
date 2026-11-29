@@ -400,3 +400,159 @@ lan_fallback_for_download() {
     fi
     return 1
 }
+
+_lan_resolve_single_peer() {
+    local explicit_peer="${1:-}" first_peer=""
+    if [ -n "$explicit_peer" ]; then
+        _lan_validate_peer "$explicit_peer" || { echo "[ERROR] Invalid peer host: $explicit_peer" >&2; return 1; }
+        printf '%s\n' "$explicit_peer"; return 0
+    fi
+    first_peer=$(get_lan_peers | head -n 1)
+    [ -n "$first_peer" ] || { echo "[ERROR] No LAN peers configured. Run: gamectl peers add <user@host>" >&2; return 1; }
+    printf '%s\n' "$first_peer"
+}
+
+_lan_normalize_remote_path() {
+    local rpath="${1:-}"
+    [ -n "$rpath" ] && [ "$rpath" != "/" ] && [ "$rpath" != "~" ] || return 1
+    [[ "$rpath" == -* ]] && return 1
+    [[ "$rpath" != *$'\t'* && "$rpath" != *$'\r'* && "$rpath" != *$'\n'* ]] || return 1
+    ! [[ "$rpath" =~ [\;\|\&\$\`\\] ]] || return 1
+    [[ "$rpath" == "~/"* ]] && rpath="${rpath#\~/}"
+    while [[ "$rpath" == */ && "$rpath" != "/" ]]; do rpath="${rpath%/}"; done
+    [ -n "$rpath" ] && [ "$rpath" != "/" ] && [ "$rpath" != "." ] || return 1
+    if [ "$rpath" = ".." ] || [[ "$rpath" == "../"* || "$rpath" == *"/.." || "$rpath" == *"/../"* ]]; then
+        return 1
+    fi
+    printf '%s\n' "$rpath"
+}
+
+_lan_prepare_remote_dir() {
+    local peer="$1" dest="$2"
+    printf '%s\n' "$dest" | _lan_ssh_exec "$peer" 'IFS= read -r d && mkdir -p -- "$d"' || {
+        echo "[ERROR] Failed to prepare remote directory '$dest' on $peer." >&2
+        return 1
+    }
+}
+
+_lan_resolve_local_game() {
+    local query="$1"
+    if [ -d "$query" ]; then
+        local abs_d="" appid="STANDALONE" title=""
+        abs_d=$(realpath -e "$query" 2>/dev/null || echo "$query")
+        [ "$abs_d" != "/" ] && [[ "$abs_d" != *".."* ]] || return 1
+        title="${abs_d##*/}"
+        [ -f "$abs_d/.gamectl_title" ] && title=$(head -n 1 "$abs_d/.gamectl_title" 2>/dev/null || echo "$title")
+        if declare -F resolve_game_appid >/dev/null 2>&1; then appid="$(resolve_game_appid "$abs_d" "STANDALONE")"
+        elif [ -f "$abs_d/steam_appid.txt" ]; then appid=$(tr -dc '0-9' < "$abs_d/steam_appid.txt" 2>/dev/null || echo "STANDALONE"); fi
+        printf '%s\t%s\t%s\n' "${appid:-STANDALONE}" "$title" "$abs_d"; return 0
+    fi
+    declare -F scan_installed_games >/dev/null 2>&1 || return 1
+    local q_low="${query,,}" c_id c_title _c_st c_dir _c_rest
+    while IFS=$'\t' read -r c_id c_title _c_st c_dir _c_rest; do
+        [[ "$c_id" == \#* ]] || [ -z "$c_dir" ] || [ ! -d "$c_dir" ] && continue
+        if [ "$c_id" = "$query" ] || [[ "${c_title,,}" == *"$q_low"* ]]; then
+            printf '%s\t%s\t%s\n' "$c_id" "$c_title" "$c_dir"; return 0
+        fi
+    done < <(scan_installed_games 2>/dev/null || true)
+    return 1
+}
+
+_lan_share_manifest() {
+    local query="$1" peer="$2" remote_dest="$3" is_dry_run="$4" rsync_ssh="$5" appid=""
+    if [[ "$query" =~ ^[0-9]+$ ]]; then appid="$query"
+    elif [ -d "$query" ] && [ -f "$query/steam_appid.txt" ]; then appid=$(tr -dc '0-9' < "$query/steam_appid.txt" 2>/dev/null || true); fi
+    if [ -z "$appid" ] || [[ ! "$appid" =~ ^[0-9]+$ ]]; then
+        echo "[ERROR] lan-share --manifest-only requires a numeric AppID or game dir with steam_appid.txt." >&2; return 1
+    fi
+    local run_dir m_zip="" z; run_dir="$(get_runtime_dir 2>/dev/null || echo "${TMPDIR:-/tmp}")"
+    for z in "$HOME/.cache/gamectl/${appid}.zip" "$HOME/.cache/gamectl/manifest_${appid}.zip" "$run_dir"/*"${appid}"*.zip; do
+        [ -f "$z" ] && { m_zip="$z"; break; }
+    done
+    local -a files_to_push=()
+    if [ -n "$m_zip" ]; then
+        files_to_push=("$m_zip")
+    else
+        local lua_f="" l d mf
+        for l in "$HOME/.local/share/Steam/config/stplug-in/${appid}.lua" "$HOME/.config/SLSsteam/manifests/${appid}.lua" "$HOME/.cache/gamectl/${appid}.lua"; do
+            [ -f "$l" ] && { lua_f="$l"; break; }
+        done
+        if [ -n "$lua_f" ]; then
+            files_to_push+=("$lua_f")
+            for d in $(grep -Eo 'addappid\([[:space:]]*[0-9]+' "$lua_f" 2>/dev/null | tr -dc '0-9\n' || true); do
+                for mf in "$HOME/.local/share/Steam/depotcache/${d}_"*.manifest "$HOME/.steam/root/depotcache/${d}_"*.manifest; do
+                    [ -f "$mf" ] && files_to_push+=("$mf")
+                done
+            done
+        fi
+    fi
+    [ "${#files_to_push[@]}" -gt 0 ] || { echo "[ERROR] No local manifest archive or lua/depotcache files found for AppID $appid." >&2; return 1; }
+    local dest=""
+    dest="$(_lan_normalize_remote_path "${remote_dest:-.cache/gamectl}")" || {
+        echo "[ERROR] Invalid remote destination: ${remote_dest:-.cache/gamectl}" >&2; return 1; }
+    local -a rsync_opts=("-avzP")
+    [ "$is_dry_run" = true ] && rsync_opts+=("-n")
+    if [ "$is_dry_run" = false ]; then
+        _lan_prepare_remote_dir "$peer" "$dest" || return 1
+    fi
+    rsync -s -e "$rsync_ssh" "${rsync_opts[@]}" "${files_to_push[@]}" "${peer}:${dest}/" || {
+        echo "[ERROR] Manifest push to ${peer}:${dest} failed." >&2; return 1; }
+    if [ "$is_dry_run" = true ]; then echo "[INFO] [DRY-RUN] LAN mesh manifest share simulated for AppID $appid -> ${peer}:${dest}/"
+    else echo "[VERIFIED] LAN mesh manifest share complete: AppID $appid -> ${peer}:${dest}/"; fi
+}
+
+# Push installed game directory or manifest archive to companion LAN mesh peer
+lan_share() {
+    local query="" explicit_peer="" remote_target="" manifest_only=false with_pfx=false is_dry_run=false
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --manifest-only|-m) manifest_only=true; shift ;;
+            --with-pfx)         with_pfx=true; shift ;;
+            --dry-run|-n)       is_dry_run=true; shift ;;
+            --target|-d)        [ -n "${2:-}" ] || { echo "[ERROR] --target requires a remote path." >&2; return 1; }; remote_target="$2"; shift 2 ;;
+            --target=*)         remote_target="${1#*=}"; shift ;;
+            --peer|-p)          [ -n "${2:-}" ] || { echo "[ERROR] --peer requires a host." >&2; return 1; }; explicit_peer="$2"; shift 2 ;;
+            --peer=*)           explicit_peer="${1#*=}"; shift ;;
+            --help|-h)          echo "Usage: gamectl lan-share <appid|title|dir> [peer] [--manifest-only] [--target <remote_dir>] [--with-pfx] [--dry-run]"; return 0 ;;
+            -*)                 echo "[ERROR] Unknown option: $1" >&2; return 1 ;;
+            *)                  if [ -z "$query" ]; then query="$1"; elif [ -z "$explicit_peer" ]; then explicit_peer="$1"; else echo "[ERROR] Unexpected argument: $1" >&2; return 1; fi; shift ;;
+        esac
+    done
+    [ -n "$query" ] || { echo "Usage: gamectl lan-share <appid|title|dir> [peer] [--manifest-only] [--target <remote_dir>] [--with-pfx] [--dry-run]" >&2; return 1; }
+    local peer="" timeout="${GAMECTL_LAN_TIMEOUT:-${GAMECTL_SSH_TIMEOUT:-2}}"
+    peer="$(_lan_resolve_single_peer "$explicit_peer")" || return 1
+    [[ "$timeout" =~ ^[1-9][0-9]*$ ]] || timeout=2
+    local rsync_ssh="ssh -o LogLevel=ERROR -o ConnectTimeout=${timeout} -o BatchMode=yes"
+    if [ "$manifest_only" = true ]; then _lan_share_manifest "$query" "$peer" "$remote_target" "$is_dry_run" "$rsync_ssh"; return $?; fi
+
+    local match_line="" src_appid="" src_title="" src_dir=""
+    match_line="$(_lan_resolve_local_game "$query")" || { echo "[ERROR] Local game not found for '$query'." >&2; return 1; }
+    IFS=$'\t' read -r src_appid src_title src_dir <<< "$match_line"
+    [ -n "$src_dir" ] && [ -d "$src_dir" ] || return 1
+    declare -F validate_tui_fields >/dev/null 2>&1 && { validate_tui_fields "$src_appid" "$src_title" "$src_dir" || return 1; }
+    if [ "$is_dry_run" = false ] && declare -F is_game_active_for_dir >/dev/null 2>&1; then
+        local active_pid=""
+        if active_pid=$(is_game_active_for_dir "$src_dir" 2>/dev/null); then
+            echo "[ERROR] Cannot share $src_dir while game process is active (PID: $active_pid)." >&2; return 1
+        fi
+    fi
+    local raw_dest="$remote_target" dest=""
+    if [ -z "$raw_dest" ]; then
+        local safe_title
+        safe_title=$(printf '%s' "${src_title:-$(basename "$src_dir")}" | tr '/\\:*?"<>|' '_' | sed -E 's/^[.[:space:]]+//; s/[[:space:]]+$//')
+        raw_dest="Games/${safe_title:-game}"
+    fi
+    dest="$(_lan_normalize_remote_path "$raw_dest")" || { echo "[ERROR] Invalid remote destination: $raw_dest" >&2; return 1; }
+    local -a rsync_opts=("-avzP" "--exclude=.save_snapshots/")
+    [ "$with_pfx" = false ] && rsync_opts+=("--exclude=pfx/")
+    [ "$is_dry_run" = true ] && rsync_opts+=("-n")
+    if [ "$is_dry_run" = false ]; then
+        _lan_prepare_remote_dir "$peer" "$dest" || return 1
+    fi
+    echo "[INFO] Sharing '$src_title' ($src_appid) from ${src_dir}/ -> ${peer}:${dest}/"
+    rsync -s -e "$rsync_ssh" "${rsync_opts[@]}" "${src_dir}/" "${peer}:${dest}/" || {
+        echo "[ERROR] LAN mesh share to ${peer}:${dest} failed." >&2; return 1; }
+    if [ "$is_dry_run" = true ]; then echo "[INFO] [DRY-RUN] LAN mesh share simulated from ${src_dir}/ -> ${peer}:${dest}/"; return 0; fi
+    echo "[VERIFIED] LAN mesh share complete: '$src_title' ($src_appid) -> ${peer}:${dest}/"
+    declare -F log_msg >/dev/null 2>&1 && log_msg "INFO" "LAN" "Shared '$src_title' ($src_appid) to ${peer}:${dest}" || true
+}

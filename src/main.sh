@@ -19,6 +19,7 @@ case "${1:-}" in
         fi
         ;;
     setup-gbe|gbe-setup|gbe-install|install-gbe) setup_gbe_templates "${@:2}" ;;
+    setup-screamapi|screamapi-setup|install-screamapi) setup_screamapi_templates "${@:2}" ;;
     setup-runtime|runtime-setup|install-runtime) setup_native_runtime "${@:2}" ;;
     mod-overrides|onlinefix|onlinefix-setup)
         if [ -n "${2:-}" ]; then
@@ -485,6 +486,9 @@ case "${1:-}" in
         ;;
     lan-pull|mesh-pull)
         lan_pull "${@:2}"
+        ;;
+    lan-share|mesh-share)
+        lan_share "${@:2}"
         ;;
     peers)
         peers_cli "${2:-list}" "${@:3}"

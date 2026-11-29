@@ -18,8 +18,8 @@ Usage:
                       GOG adapter (gogdl/lgogdownloader or native offline extractor)
   gamectl install-gog <setup.exe|installer.sh> [target_dir] [--title <name>] [--no-prefix]
                       Extract DRM-free GOG offline installer without login & setup prefix (alias: import)
-  gamectl epic <status|auth|search|download|sync|launch> [args...]
-                      Epic Games adapter (native gamectl-core engine or legendary fallback)
+  gamectl epic <status|auth|search|download|sync|launch|screamapi> [args...]
+                      Epic Games adapter (native gamectl-core engine, legendary fallback, or opt-in ScreamAPI)
   gamectl amazon <status|auth|search|download|sync> [args...]
                       Optional Amazon Prime Gaming adapter (delegates to nile)
   gamectl auth [status|gog|epic|amazon|luatools] [args...]
@@ -42,6 +42,8 @@ Usage:
                       Download game via native Valve CDN (default: Pure Standalone zero-client)
   gamectl lan-pull <appid|title> [peer] [--manifest-only] [--target <dir>] [--dry-run]
                       Pull game assets or manifests from a companion LAN peer via SSH/rsync
+  gamectl lan-share <appid|title|dir> [peer] [--manifest-only] [--target <dir>] [--dry-run]
+                      Push game assets or manifests to a companion LAN peer via SSH/rsync
   gamectl peers [list|add <host>|remove <host>]
                       Manage companion LAN peer hosts (~/.config/gamectl/peers)
   gamectl downloads   Monitor active & recent downloads (Interactive TUI)
@@ -61,6 +63,8 @@ Usage:
                       Inject offline LAN runtime & saves; --all explicitly syncs Steam
   gamectl setup-gbe [--yes] [--force] [--linux-only|--win-only] [--dest <dir>]
                       Auto-download & provision Goldberg Emulator templates into ~/.local/share/gbe-fork/
+  gamectl setup-screamapi [--source <file|url>] [--sha256 <hex>] [--dest <dir>] [--dry-run]
+                      Provision opt-in Epic ScreamAPI proxy DLL templates into ~/.local/share/gamectl/screamapi/
   gamectl setup-runtime [--yes] [--force] [--dry-run] [--source <file|url>] [--dest <dir>]
                       Provision standalone Steam Runtime (Scout) into ~/.local/share/gamectl/runtime/
   gamectl mod-overrides <dir>
