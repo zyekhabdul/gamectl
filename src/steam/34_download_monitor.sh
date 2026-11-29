@@ -94,12 +94,21 @@ preview_download() {
             dl_fmt=$(format_bytes "$a_dl")
             tot_fmt=$(format_bytes "$a_tot")
             local install_path; install_path="$(dirname "$ref_path")/common/$a_dir"
+            local status_display="$a_status"
+            local steam_live=0
+            if { declare -F _is_steam_client_running >/dev/null 2>&1 && _is_steam_client_running; } || \
+               { ! declare -F _is_steam_client_running >/dev/null 2>&1 && pgrep -x steam >/dev/null 2>&1; }; then
+                steam_live=1
+            fi
+            if [ "$steam_live" -eq 0 ] && { [ "$a_status" = "[DOWNLOADING]" ] || [ "$a_status" = "[PAUSED]" ]; }; then
+                status_display="${UI_DIM}[STEAM IDLE - Static ACF: $a_status]${UI_RST}"
+            fi
 
             printf "%s╭─ STEAM CLIENT DOWNLOAD TELEMETRY ───────────────────╮%s\n" "${UI_BOX}" "${UI_RST}"
             printf "│ %s%s%s %s(AppID: %s)%s\n" "${UI_BOLD}" "$a_name" "${UI_RST}" "${UI_DIM}" "$a_id" "${UI_RST}"
             printf "%s╰─────────────────────────────────────────────────────╯%s\n" "${UI_BOX}" "${UI_RST}"
             printf "  %sEngine%s        : %s\n" "${UI_CYAN}" "${UI_RST}" "Steam Client (ACF Manifest Engine)"
-            printf "  %sStatus%s        : %s\n" "${UI_CYAN}" "${UI_RST}" "$a_status"
+            printf "  %sStatus%s        : %s\n" "${UI_CYAN}" "${UI_RST}" "$status_display"
             printf "  %sProgress%s      : %s%s%s (%s / %s)\n" "${UI_CYAN}" "${UI_RST}" "${UI_BOLD}" "$a_pct" "${UI_RST}" "$dl_fmt" "$tot_fmt"
             printf "  %sStateFlags%s    : %s\n" "${UI_CYAN}" "${UI_RST}" "$a_flags"
             printf "  %sInstall Dir%s   : %s\n" "${UI_CYAN}" "${UI_RST}" "$install_path"
@@ -128,90 +137,40 @@ list_downloads_interactive() {
         return 127
     fi
 
-    local run_dir
-    run_dir="$(get_runtime_dir)"
     while true; do
         local entries=""
         local total_items=0
 
-        # Scan Steam ACF entries
-        local steam_apps
-        steam_apps="$(get_steam_primary_apps 2>/dev/null || echo "$HOME/.local/share/Steam/steamapps")"
-        shopt -s nullglob
-        local acf_files=("$steam_apps"/appmanifest_*.acf)
-        shopt -u nullglob
-
-        for acf in "${acf_files[@]}"; do
-            local state_data
-            state_data=$(parse_acf_download_state "$acf" 2>/dev/null || true)
-            [ -z "$state_data" ] && continue
-
-            local a_id a_title a_status a_pct a_dl a_total a_flags a_dir a_path
-            IFS=$'\t' read -r a_id a_title a_status a_pct a_dl a_total a_flags a_dir a_path <<< "$state_data"
-
-            if [ "$a_status" = "[DOWNLOADING]" ] || [ "$a_status" = "[PAUSED]" ] || [ "$a_status" = "[UPDATE REQUIRED]" ] || [ "$a_status" = "[INSTALLED]" ]; then
-                local ui_status="${UI_ICE}${a_status}${UI_RST}"
-                [ "$a_status" = "[DOWNLOADING]" ] && ui_status="${UI_GREEN}[DOWNLOADING ${a_pct}]${UI_RST}"
-                [ "$a_status" = "[PAUSED]" ] && ui_status="${UI_PURPLE}[PAUSED ${a_pct}]${UI_RST}"
-                [ "$a_status" = "[INSTALLED]" ] && ui_status="${UI_CYAN}[INSTALLED]${UI_RST}"
-
-                local dl_fmt tot_fmt
-                dl_fmt=$(format_bytes "$a_dl")
-                tot_fmt=$(format_bytes "$a_total")
-                local detail="${a_title} (${dl_fmt}/${tot_fmt})"
-                validate_tui_fields "$a_id" "$detail" "$a_path" || continue
-                entries+="${a_id}"$'\t'"Steam"$'\t'"${ui_status}"$'\t'"${a_pct}"$'\t'"${detail}"$'\t'"${a_path}"$'\n'
-                total_items=$((total_items + 1))
+        local t_eng t_state t_aid t_title t_pct t_bytes t_ref t_meta
+        while IFS=$'\t' read -r t_eng t_state t_aid t_title t_pct t_bytes t_ref t_meta; do
+            [ -n "$t_eng" ] || continue
+            local ui_status detail
+            if [ "$t_eng" = "Standalone" ]; then
+                local st_pid_part="${t_meta%%|*}"
+                local st_pid="${st_pid_part#PID:}"
+                local st_raw="${t_meta#*|}"
+                ui_status="${UI_GREEN}[DOWNLOADING ${t_pct}]${UI_RST}"
+                case "$t_state" in
+                    ACTIVE) [ "$st_raw" = "[STARTING]" ] && ui_status="${UI_ICE}[STARTING]${UI_RST}" ;;
+                    PAUSED) ui_status="${UI_PURPLE}[PAUSED ${t_pct}]${UI_RST}" ;;
+                    COMPLETED) ui_status="${UI_CYAN}[COMPLETED]${UI_RST}" ;;
+                    FAILED) ui_status="${UI_RED}[FAILED]${UI_RST}" ;;
+                esac
+                detail="${t_title} (${t_bytes}, PID: ${st_pid})"
+            else
+                ui_status="${UI_DIM}[STEAM IDLE ${t_pct}]${UI_RST}"
+                case "$t_state" in
+                    ACTIVE) ui_status="${UI_GREEN}[DOWNLOADING ${t_pct}]${UI_RST}" ;;
+                    PAUSED) ui_status="${UI_PURPLE}[PAUSED ${t_pct}]${UI_RST}" ;;
+                    OFFLINE_QUEUE) ui_status="${UI_DIM}[STEAM IDLE ${t_pct}]${UI_RST}" ;;
+                    UPDATE_PENDING) ui_status="${UI_AMBER}[UPDATE PENDING]${UI_RST}" ;;
+                esac
+                detail="${t_title} (${t_bytes})"
             fi
-        done
-
-        shopt -s nullglob
-        for st_dir in "$run_dir"/depot_dl_*; do
-            [ -d "$st_dir" ] || continue
-            local base_st="${st_dir##*/}"
-            local st_pid="${base_st##*_}"
-            local rest_st="${base_st#depot_dl_}"
-            local st_appid="${rest_st%_*}"
-            [ -z "$st_appid" ] || [ -z "$st_pid" ] && continue
-
-            # Self-healing: purge orphaned staging dir if downloader process is dead
-            if ! [[ "$st_pid" =~ ^[0-9]+$ ]] || ! kill -0 "$st_pid" 2>/dev/null; then
-                rm -rf "$st_dir" 2>/dev/null || true
-                continue
-            fi
-
-            local st_info="$st_dir/status.info"
-            local st_title="Native CDN Download"
-            local st_log="$st_dir/download.log"
-            if [ -f "$st_info" ]; then
-                local info_title info_log
-                info_title=$(grep -E '^TITLE=' "$st_info" | cut -d= -f2- || true)
-                info_log=$(grep -E '^LOG_FILE=' "$st_info" | cut -d= -f2- || true)
-                [ -n "$info_title" ] && st_title="$info_title"
-                [ -n "$info_log" ] && [ -f "$info_log" ] && st_log="$info_log"
-            fi
-
-            local prog_data st_pct st_bytes st_state
-            prog_data=$(get_depot_dl_progress "$st_log" "$st_pid")
-            IFS=$'\t' read -r st_pct st_bytes st_state <<< "$prog_data"
-
-            local st_ui="${UI_GREEN}[DOWNLOADING ${st_pct}]${UI_RST}"
-            if [ "$st_state" = "[PAUSED]" ]; then
-                st_ui="${UI_PURPLE}[PAUSED ${st_pct}]${UI_RST}"
-            elif [ "$st_state" = "[COMPLETED]" ]; then
-                st_ui="${UI_CYAN}[COMPLETED]${UI_RST}"
-            elif [ "$st_state" = "[FAILED]" ]; then
-                st_ui="${UI_RED}[FAILED]${UI_RST}"
-            elif [ "$st_state" = "[STARTING]" ]; then
-                st_ui="${UI_ICE}[STARTING]${UI_RST}"
-            fi
-
-            local st_detail="${st_title} (${st_bytes}, PID: ${st_pid})"
-            validate_tui_fields "$st_appid" "$st_detail" "$st_dir" || continue
-            entries+="${st_appid}"$'\t'"Standalone"$'\t'"${st_ui}"$'\t'"${st_pct}"$'\t'"${st_detail}"$'\t'"${st_dir}"$'\n'
+            validate_tui_fields "$t_aid" "$detail" "$t_ref" || continue
+            entries+="${t_aid}"$'\t'"${t_eng}"$'\t'"${ui_status}"$'\t'"${t_pct}"$'\t'"${detail}"$'\t'"${t_ref}"$'\n'
             total_items=$((total_items + 1))
-        done
-        shopt -u nullglob
+        done < <(collect_download_tasks)
 
         if [ "$total_items" -eq 0 ]; then
             entries+="0"$'\t'"Info"$'\t'"${UI_DIM}[NO ACTIVE DOWNLOADS]${UI_RST}"$'\t'"0%"$'\t'"No active downloads found in Steam or Standalone engine. Press Esc to return."$'\t\n'
