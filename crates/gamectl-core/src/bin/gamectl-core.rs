@@ -155,9 +155,10 @@ async fn cmd_epic_auth(http: &Client, args: &[String]) -> Result<()> {
     }
 
     if code.is_empty() {
-        println!("Open this URL in your browser and copy the 'authorizationCode' value:");
+        println!("Open this URL in your browser and paste the 'authorizationCode' (or full JSON):");
         println!("  {}", epic_auth_url());
         eprint!("Authorization code: ");
+        let _ = std::io::Write::flush(&mut std::io::stderr());
         let stdin = std::io::stdin();
         let mut line = String::new();
         stdin.lock().read_line(&mut line)?;

@@ -38,10 +38,72 @@ struct OAuthTokenResponse {
 }
 
 pub fn epic_auth_url() -> String {
-    let redirect = format!(
-        "https://www.epicgames.com/id/api/redirect?clientId={EPIC_CLIENT_ID}&responseType=code"
+    let encoded_redirect = format!(
+        "https%3A%2F%2Fwww.epicgames.com%2Fid%2Fapi%2Fredirect%3FclientId%3D{EPIC_CLIENT_ID}%26responseType%3Dcode"
     );
-    format!("https://www.epicgames.com/id/login?redirectUrl={redirect}")
+    format!("https://www.epicgames.com/id/login?redirectUrl={encoded_redirect}")
+}
+
+pub fn extract_epic_auth_code(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::InvalidInput(
+            "authorization code cannot be empty".to_string(),
+        ));
+    }
+
+    let extracted = if trimmed.starts_with('{') {
+        let payload: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| {
+            CoreError::InvalidInput(format!("invalid JSON for Epic authorization code: {e}"))
+        })?;
+        payload
+            .get("authorizationCode")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                CoreError::InvalidInput(
+                    "JSON payload has null or missing 'authorizationCode' (sign in to Epic in your browser first, then reopen the login URL)"
+                        .to_string(),
+                )
+            })?
+            .to_string()
+    } else if let Some((_, query)) = trimmed.split_once('?') {
+        let query_no_frag = query.split('#').next().unwrap_or(query);
+        let mut found: Option<&str> = None;
+        for pair in query_no_frag.split('&') {
+            if let Some(val) = pair.strip_prefix("code=") {
+                found = Some(val);
+                break;
+            }
+        }
+        found
+            .ok_or_else(|| {
+                CoreError::InvalidInput(
+                    "redirect URL does not contain 'code=' query parameter".to_string(),
+                )
+            })?
+            .trim()
+            .to_string()
+    } else {
+        trimmed
+            .trim_end_matches(',')
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim()
+            .to_string()
+    };
+
+    if extracted.is_empty()
+        || extracted
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '&' | '#' | '"' | '\''))
+    {
+        return Err(CoreError::InvalidInput(
+            "invalid characters in Epic authorization code".to_string(),
+        ));
+    }
+    Ok(extracted)
 }
 
 pub fn default_config_dir() -> PathBuf {
@@ -197,12 +259,7 @@ pub fn parse_oauth_token_response(
 }
 
 pub async fn exchange_authorization_code(http: &Client, code: &str) -> Result<EpicSession> {
-    let clean_code = code.trim();
-    if clean_code.is_empty() {
-        return Err(CoreError::InvalidInput(
-            "authorization code cannot be empty".to_string(),
-        ));
-    }
+    let clean_code = extract_epic_auth_code(code)?;
 
     let url = format!("{EPIC_OAUTH_HOST}/account/api/oauth/token");
     let resp = http
@@ -210,7 +267,7 @@ pub async fn exchange_authorization_code(http: &Client, code: &str) -> Result<Ep
         .header("Authorization", basic_auth_header())
         .form(&[
             ("grant_type", "authorization_code"),
-            ("code", clean_code),
+            ("code", clean_code.as_str()),
             ("token_type", "eg1"),
         ])
         .send()
@@ -289,8 +346,11 @@ mod tests {
     #[test]
     fn auth_url_and_basic_header_are_valid() {
         let url = epic_auth_url();
+        assert!(url.starts_with("https://www.epicgames.com/id/login?redirectUrl=https%3A%2F%2F"));
         assert!(url.contains(EPIC_CLIENT_ID));
-        assert!(url.contains("responseType=code"));
+        assert!(url.contains("%26responseType%3Dcode"));
+        assert!(!url.contains("&responseType="));
+        assert_eq!(url.matches('?').count(), 1);
 
         let header = basic_auth_header();
         let encoded = header.strip_prefix("Basic ").expect("Basic prefix");
@@ -299,6 +359,41 @@ mod tests {
             .expect("valid base64");
         let creds = String::from_utf8(decoded).expect("utf8");
         assert_eq!(creds, format!("{EPIC_CLIENT_ID}:{EPIC_CLIENT_SECRET}"));
+    }
+
+    #[test]
+    fn extract_epic_auth_code_handles_raw_json_quoted_and_url() {
+        assert_eq!(
+            extract_epic_auth_code("deadbeef1234").expect("raw"),
+            "deadbeef1234"
+        );
+        assert_eq!(
+            extract_epic_auth_code("\"deadbeef1234\",").expect("quoted"),
+            "deadbeef1234"
+        );
+        let full_json = r#"{"warning":"do not share","redirectUrl":"https://localhost/launcher/authorized","authorizationCode":"abc123def","sid":null}"#;
+        assert_eq!(
+            extract_epic_auth_code(full_json).expect("json"),
+            "abc123def"
+        );
+        let null_json = r#"{"authorizationCode":null}"#;
+        assert!(matches!(
+            extract_epic_auth_code(null_json),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert_eq!(
+            extract_epic_auth_code("https://localhost/launcher/authorized?code=urlcode99&x=1#frag")
+                .expect("redirect url"),
+            "urlcode99"
+        );
+        assert!(matches!(
+            extract_epic_auth_code("   "),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            extract_epic_auth_code("bad code with spaces"),
+            Err(CoreError::InvalidInput(_))
+        ));
     }
 
     #[test]
