@@ -5825,34 +5825,35 @@ test_wp45_gog_public_search_and_free_games_contract() {
 
             curl() {
                 local u="${@: -1}"
-                if [[ "$u" == *"price=free"* ]]; then
+                if [[ "$u" == *"price=free"* ]] || [[ "$u" == *"price=between:0,0"* ]]; then
                     if [ "${GOG_FREE_EVIL:-0}" = "1" ]; then
-                        printf "%s" "{\"products\":[{\"id\":999,\"title\":\"Bad\tFree\",\"url\":\"/en/game/bad\"}]}"
+                        printf "%s" "{\"products\":[{\"id\":999,\"title\":\"Bad\tFree\",\"storeLink\":\"https://www.gog.com/en/game/bad\"}]}"
                     else
-                        printf "%s" "{\"products\":[{\"id\":1453375253,\"title\":\"Shadow Warrior Classic\",\"slug\":\"shadow_warrior_classic\",\"url\":\"/en/game/shadow_warrior_classic\",\"worksOn\":{\"Windows\":true,\"Linux\":false,\"Mac\":false}}]}"
+                        printf "%s" "{\"products\":[{\"id\":1453375253,\"title\":\"Shadow Warrior Classic\",\"slug\":\"shadow_warrior_classic\",\"storeLink\":\"https://www.gog.com/en/game/shadow_warrior_classic\",\"operatingSystems\":[\"windows\",\"linux\",\"osx\"]},{\"id\":1899,\"title\":\"Legacy Promo\",\"url\":\"/en/game/legacy_promo\",\"worksOn\":{\"Windows\":true,\"Linux\":false}}]}"
                     fi
                 else
-                    printf "%s" "{\"products\":[{\"id\":1207658924,\"title\":\"The Witcher 3\",\"worksOn\":{\"Windows\":true,\"Linux\":false}}]}"
+                    printf "%s" "{\"products\":[{\"id\":1207658924,\"title\":\"The Witcher 3\",\"operatingSystems\":[\"windows\",\"osx\"]}]}"
                 fi
             }
 
-            # 1. Public search works cleanly without gogdl/gamectl-core
-            s_out=$(GAMECTL_GOG_SEARCH_URL="https://mock.local/search" store_gog_search "witcher")
-            grep -Fxq $'\''GOG\t1207658924\tThe Witcher 3\twindows\tAVAILABLE'\'' <<< "$s_out"
+            # 1. Public search works cleanly via catalog.gog.com schema without gogdl/gamectl-core
+            s_out=$(store_gog_search "witcher")
+            grep -Fxq $'\''GOG\t1207658924\tThe Witcher 3\twindows,mac\tAVAILABLE'\'' <<< "$s_out"
 
-            # 2. gog_free_games emits 4-col TSV and populates warm cache
+            # 2. gog_free_games emits 4-col TSV (catalog v1 + legacy worksOn) and populates warm cache
             f_out=$(gog_cli free)
-            grep -Fxq $'\''1453375253\tShadow Warrior Classic\twindows\thttps://www.gog.com/en/game/shadow_warrior_classic'\'' <<< "$f_out"
+            grep -Fxq $'\''1453375253\tShadow Warrior Classic\twindows,linux,mac\thttps://www.gog.com/en/game/shadow_warrior_classic'\'' <<< "$f_out"
+            grep -Fxq $'\''1899\tLegacy Promo\twindows\thttps://www.gog.com/en/game/legacy_promo'\'' <<< "$f_out"
             [ -s "$XDG_CACHE_HOME/gamectl/gog_free_games.json" ]
             gog_cli free --json | grep -Fq "1453375253"
 
             # 3. Offline reuse of cache succeeds even when network fails
             curl() { return 99; }
             f_cached=$(gog_cli free)
-            grep -Fxq "$f_out" <<< "$f_cached"
+            grep -Fxq "1453375253"$'\''\tShadow Warrior Classic\twindows,linux,mac\thttps://www.gog.com/en/game/shadow_warrior_classic'\'' <<< "$f_cached"
 
             # 4. --refresh with control characters fails validation
-            curl() { printf "%s" "{\"products\":[{\"id\":999,\"title\":\"Bad\tFree\",\"url\":\"/en/game/bad\"}]}"; }
+            curl() { printf "%s" "{\"products\":[{\"id\":999,\"title\":\"Bad\tFree\",\"storeLink\":\"https://www.gog.com/en/game/bad\"}]}"; }
             gog_cli free --refresh 2>/dev/null && exit 1 || true
         ' _ "$REPO_ROOT" "$t_dir" || exit 1
     )
