@@ -224,7 +224,7 @@ _gamectl_completions() {
             ;;
         gog)
             if [ "$cword" -eq 2 ]; then
-                COMPREPLY=( $(compgen -W "status auth search download sync install-offline --help" -- "$cur") )
+                COMPREPLY=( $(compgen -W "status auth auth-url list free search info download sync install-offline --help" -- "$cur") )
             elif [ "$cword" -ge 4 ]; then
                 _complete_path
             fi

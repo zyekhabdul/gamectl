@@ -175,14 +175,19 @@ doctor_audit() {
         warn_cnt=$((warn_cnt + 1))
     fi
 
+    local gog_native_bin=""
+    declare -F resolve_gamectl_core_bin >/dev/null 2>&1 && gog_native_bin="$(resolve_gamectl_core_bin 2>/dev/null || true)"
     if command -v gogdl >/dev/null 2>&1; then
         echo "    • $(printf '%-18s' "GOG Store CLI") : ${UI_GREEN}[READY]${UI_RST} ${UI_DIM}($(command -v gogdl))${UI_RST}"
         pass_cnt=$((pass_cnt + 1))
     elif command -v lgogdownloader >/dev/null 2>&1; then
         echo "    • $(printf '%-18s' "GOG Store CLI") : ${UI_GREEN}[READY]${UI_RST} ${UI_DIM}($(command -v lgogdownloader))${UI_RST}"
         pass_cnt=$((pass_cnt + 1))
+    elif [ -n "$gog_native_bin" ] && [ -x "$gog_native_bin" ]; then
+        echo "    • $(printf '%-18s' "GOG Store CLI") : ${UI_GREEN}[READY]${UI_RST} ${UI_DIM}(native: $gog_native_bin)${UI_RST}"
+        pass_cnt=$((pass_cnt + 1))
     else
-        echo "    • $(printf '%-18s' "GOG Store CLI") : ${UI_DIM}[OPT]${UI_RST} Optional (Install gogdl or lgogdownloader for GOG support)"
+        echo "    • $(printf '%-18s' "GOG Store CLI") : ${UI_DIM}[OPT]${UI_RST} Optional (Build gamectl-core or install gogdl or lgogdownloader for GOG support)"
     fi
 
     if command -v innoextract >/dev/null 2>&1; then

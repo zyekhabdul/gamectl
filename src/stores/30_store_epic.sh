@@ -6,39 +6,17 @@ _epic_config_dir() {
     printf '%s\n' "${LEGENDARY_CONFIG_PATH:-${XDG_CONFIG_HOME:-$HOME/.config}/legendary}"
 }
 
-resolve_gamectl_core_bin() {
-    if [ -n "${GAMECTL_CORE_BIN:-}" ] && [ -x "$GAMECTL_CORE_BIN" ]; then
-        echo "$GAMECTL_CORE_BIN"
-        return 0
-    fi
-    if command -v gamectl-core >/dev/null 2>&1; then
-        command -v gamectl-core
-        return 0
-    fi
-    local candidate
-    for candidate in \
-        "$HOME/.local/bin/gamectl-core" \
-        "/usr/local/bin/gamectl-core" \
-        "/usr/bin/gamectl-core"; do
-        if [ -x "$candidate" ]; then
-            echo "$candidate"
-            return 0
-        fi
-    done
-    if [ "${GAMECTL_BUNDLED:-0}" = "1" ] || [ "${GAMECTL_CORE_ALLOW_REPO_BIN:-0}" = "1" ]; then
-        local self_dir=""
-        [ -n "${SELF_BIN:-}" ] && self_dir="$(dirname "$SELF_BIN")"
-        for candidate in \
-            "${self_dir:+$self_dir/gamectl-core}" \
-            "${self_dir:+$self_dir/../bin/gamectl-core}"; do
-            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
-                echo "$candidate"
-                return 0
-            fi
+if ! declare -F resolve_gamectl_core_bin >/dev/null 2>&1; then
+    resolve_gamectl_core_bin() {
+        [ -n "${GAMECTL_CORE_BIN:-}" ] && [ -x "$GAMECTL_CORE_BIN" ] && { echo "$GAMECTL_CORE_BIN"; return 0; }
+        command -v gamectl-core 2>/dev/null && return 0
+        local candidate
+        for candidate in "$HOME/.local/bin/gamectl-core" "/usr/local/bin/gamectl-core" "/usr/bin/gamectl-core"; do
+            [ -x "$candidate" ] && { echo "$candidate"; return 0; }
         done
-    fi
-    return 1
-}
+        return 1
+    }
+fi
 
 _epic_resolve_cli() {
     if [ "${GAMECTL_EPIC_ENGINE:-auto}" = "core" ]; then
