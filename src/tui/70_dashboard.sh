@@ -133,6 +133,7 @@ dashboard_menu() {
 5	${UI_PURPLE}[05]${UI_RST} ${UI_BOLD}GLOBAL SETTINGS${UI_RST}	${UI_DIM}Configure LAN persona, default wrappers & remote host${UI_RST}
 6	${UI_PURPLE}[06]${UI_RST} ${UI_BOLD}SYSTEM DIAGNOSTICS${UI_RST}	${UI_DIM}Audit 7-layer dependencies, runners & GPU health${UI_RST}
 7	${UI_PURPLE}[07]${UI_RST} ${UI_BOLD}ACTIVITY LOGS${UI_RST}	${UI_DIM}Inspect operational events, runner traces & error history${UI_RST}
+8	${UI_PURPLE}[08]${UI_RST} ${UI_BOLD}STORES, AUTH & FREEBIES${UI_RST}	${UI_DIM}Epic/GOG login, free games radar, owned libraries & import${UI_RST}
 EOF
 )
 
@@ -157,7 +158,7 @@ EOF
             --expect=ctrl-l,ctrl-p,ctrl-a \
             --border-label="  ╢ gamectl :: Master Dashboard Hub ╟  " \
             --border-label-pos=2 \
-            --header="Enter: Open │ 1-7: Quick Select │ Ctrl-A: Stores/Auth │ Ctrl-P: Process Controller │ Ctrl-L: Logs │ Esc: Exit" \
+            --header=$'Enter: Open │ 1-8: Quick Select │ Esc: Exit\nCtrl-A: Stores/Free │ Ctrl-P: Procs │ Ctrl-L: Logs' \
             --prompt="Dashboard > " \
             --preview='"$GAMECTL_PREVIEW_BIN" --preview-dashboard {1} "$GAMECTL_GAME_COUNT"' \
             --preview-window=right:55%:border-rounded:wrap \
@@ -194,21 +195,11 @@ EOF
 
         local sub_rc=0
         case "$sel_key" in
-            1)
-                library_menu false || sub_rc=$?
-                ;;
-            2)
-                search_steam "" false || sub_rc=$?
-                ;;
-            3)
-                list_downloads_interactive || sub_rc=$?
-                ;;
-            4)
-                unlock_interactive || sub_rc=$?
-                ;;
-            5)
-                configure_global || sub_rc=$?
-                ;;
+            1) library_menu false || sub_rc=$? ;;
+            2) search_steam "" false || sub_rc=$? ;;
+            3) list_downloads_interactive || sub_rc=$? ;;
+            4) unlock_interactive || sub_rc=$? ;;
+            5) configure_global || sub_rc=$? ;;
             6)
                 flush_tty_input
                 local audit_rc=0
@@ -223,12 +214,9 @@ EOF
                     --reverse 2>/dev/null || audit_rc=$?
                 check_fzf_status "$audit_rc" || sub_rc=$?
                 ;;
-            7)
-                view_logs_interactive || sub_rc=$?
-                ;;
-            *)
-                break
-                ;;
+            7) view_logs_interactive || sub_rc=$? ;;
+            8) store_hub_interactive || sub_rc=$? ;;
+            *) break ;;
         esac
         if [ "$sub_rc" -ne 0 ] && [ "$sub_rc" -ne 1 ] && [ "$sub_rc" -ne 130 ]; then
             return "$sub_rc"

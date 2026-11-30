@@ -516,6 +516,32 @@ preview_dashboard() {
             echo
             echo "  ${UI_DIM}Log Controls: Press Enter to open viewer │ Ctrl-X in viewer to clear${UI_RST}"
             ;;
+        *8*|*STORES*|*FREEBIES*)
+            echo "${UI_BOX}╭─ SELECTED MODULE: [08] STORES, AUTH & FREEBIES HUB ───╮${UI_RST}"
+            echo "│ ${UI_BOLD}EPIC & GOG NATIVE CLIENTS, RADAR & OWNED LIBRARIES${UI_RST}"
+            echo "${UI_BOX}╰───────────────────────────────────────────────────────╯${UI_RST}"
+
+            local e_st="${UI_AMBER}[UNAUTH]${UI_RST}" g_st="${UI_AMBER}[UNAUTH]${UI_RST}" a_st="${UI_DIM}[OPT]${UI_RST}"
+            if declare -F store_epic_available >/dev/null 2>&1 && store_epic_available 2>/dev/null; then
+                e_st=$(declare -F _epic_auth_session_present >/dev/null 2>&1 && _epic_auth_session_present && echo "${UI_GREEN}[READY]${UI_RST}" || echo "${UI_AMBER}[NO AUTH]${UI_RST}")
+            fi
+            if declare -F store_gog_available >/dev/null 2>&1 && store_gog_available 2>/dev/null; then
+                g_st=$(declare -F _gog_auth_session_present >/dev/null 2>&1 && _gog_auth_session_present && echo "${UI_GREEN}[READY]${UI_RST}" || echo "${UI_AMBER}[NO AUTH]${UI_RST}")
+            fi
+            if declare -F store_amazon_available >/dev/null 2>&1 && store_amazon_available 2>/dev/null; then
+                a_st=$(declare -F _amazon_auth_session_present >/dev/null 2>&1 && _amazon_auth_session_present && echo "${UI_GREEN}[READY]${UI_RST}" || echo "${UI_AMBER}[NO AUTH]${UI_RST}")
+            fi
+
+            echo "  • Epic Games       : $e_st ${UI_DIM}(gamectl-core / legendary)${UI_RST}"
+            echo "  • GOG Galaxy       : $g_st ${UI_DIM}(gamectl-core / gogdl)${UI_RST}"
+            echo "  • Amazon Prime     : $a_st ${UI_DIM}(optional: nile)${UI_RST}"
+            echo
+            echo "${UI_BOX}╭─ AVAILABLE HUB ACTIONS ───────────────────────────────╮${UI_RST}"
+            echo "  • ${UI_CYAN}Epic Weekly Free Games${UI_RST}  • ${UI_CYAN}GOG Giveaways & Free (Non-Demo)${UI_RST}"
+            echo "  • ${UI_CYAN}Owned Epic / GOG Browse${UI_RST} • ${UI_CYAN}Import GOG Offline (.exe / .sh)${UI_RST}"
+            echo "  • ${UI_CYAN}OAuth Login Hub${UI_RST}         • ${UI_CYAN}Cross-Store Search${UI_RST}"
+            echo "${UI_BOX}╰───────────────────────────────────────────────────────╯${UI_RST}"
+            ;;
         *)
             echo "${UI_BOX}╭─ NAVIGATION INSTRUCTIONS ─────────────────────────────╮${UI_RST}"
             echo "  Select a module from the left panel using arrow keys or numbers."
