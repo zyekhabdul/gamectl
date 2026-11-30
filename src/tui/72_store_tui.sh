@@ -308,14 +308,14 @@ EOF
                 local st_out=""
                 st_out=$(auth_hub_cli status 2>&1 || true)
                 tui_modal_notice "Store & Auth Status" "$st_out" || return $? ;;
-            login-epic)   tui_exec_interactive "Epic OAuth Login" auth_hub_cli epic || return $? ;;
-            login-gog)    tui_exec_interactive "GOG OAuth Login" auth_hub_cli gog || return $? ;;
-            login-amazon) tui_exec_interactive "Amazon Login" auth_hub_cli amazon || return $? ;;
+            login-epic)   tui_exec_interactive "Epic OAuth Login" auth_hub_cli epic || true ;;
+            login-gog)    tui_exec_interactive "GOG OAuth Login" auth_hub_cli gog || true ;;
+            login-amazon) tui_exec_interactive "Amazon Login" auth_hub_cli amazon || true ;;
             login-luatools)
                 local lt_tok="" lt_rc=0
                 lt_tok=$(tui_prompt_input "LuaTools Login" "Enter 6-char code, refresh token, or JSON path (Esc: Cancel)" "" "Token > ") || lt_rc=$?
                 [ "$lt_rc" -ne 0 ] || [ -z "$lt_tok" ] && continue
-                tui_exec_interactive "LuaTools Auth" auth_hub_cli luatools "$lt_tok" || return $? ;;
+                tui_exec_interactive "LuaTools Auth" auth_hub_cli luatools "$lt_tok" || true ;;
             epic-free)  epic_free_games_interactive || return $? ;;
             gog-free)   gog_free_games_interactive || return $? ;;
             epic-owned) browse_epic_owned_interactive || return $? ;;
@@ -324,7 +324,7 @@ EOF
                 local inst_path="" ip_rc=0
                 inst_path=$(tui_prompt_input "Import GOG Offline Installer" "Full path to setup_*.exe or *.sh installer (Esc: Cancel)" "" "Installer > ") || ip_rc=$?
                 [ "$ip_rc" -ne 0 ] || [ -z "$inst_path" ] && continue
-                tui_exec_action "Import GOG Offline Installer" install_gog_offline "$inst_path" || return $? ;;
+                tui_exec_action "Import GOG Offline Installer" install_gog_offline "$inst_path" || true ;;
             search-all) search_stores_interactive || return $? ;;
         esac
     done

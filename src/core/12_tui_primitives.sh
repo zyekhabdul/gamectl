@@ -263,8 +263,8 @@ _tui_exec_wrapped() {
     fi
     printf '\033[1;35m╰───────────────────────────────────────────────────────────────────────────────\033[0m\n\n'
 
-    # Shield parent shell from SIGINT termination so child process handles abort cleanly
-    trap '' INT
+    # Catch SIGINT in parent (never SIG_IGN via '') so execve resets child SIGINT to SIG_DFL
+    trap ':' INT
 
     local rc=0 _had_errexit=0
     [[ $- == *e* ]] && _had_errexit=1

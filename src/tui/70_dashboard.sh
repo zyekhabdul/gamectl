@@ -184,7 +184,7 @@ EOF
             manage_active_processes_interactive || return $?
             continue
         elif [ "$trigger_key" = "ctrl-a" ]; then
-            store_hub_interactive || return $?
+            store_hub_interactive || { local hub_rc=$?; [ "$hub_rc" -ne 1 ] && [ "$hub_rc" -ne 130 ] && return "$hub_rc"; }
             continue
         fi
 
