@@ -5366,6 +5366,279 @@ EOF
 }
 run_test "Unified Live Download Telemetry Collector (Steam IDLE vs RUNNING & Standalone PID)" test_unified_live_download_telemetry_contract
 
+# Test 48: WP44B-1 — Real Child-PID Resolver & Boilerplate Wine Filter
+test_wp44b_real_child_pid_resolver_contract() {
+    local t_dir
+    t_dir=$(mktemp -d "${TMPDIR:-/tmp}/gamectl_wp44b_pid_XXXXXX")
+    (
+        trap 'rm -rf "$t_dir"' EXIT
+        export GAMECTL_PROC_ROOT="$t_dir/proc"
+        export GAMECTL_CGROUP_ROOT="$t_dir/cgroup"
+        mkdir -p "$GAMECTL_PROC_ROOT" "$GAMECTL_CGROUP_ROOT"
+
+        # Synthetic /proc tree: 100(umu-run) -> 101(proton) -> 102(wineserver), 103(winedevice.exe), 104(services.exe), 105(Game.exe)
+        _mk_proc() {
+            local pid="$1" ppid="$2" state="$3" comm="$4" cmd="$5"
+            mkdir -p "$GAMECTL_PROC_ROOT/$pid"
+            printf '%s (%s) %s %s 100 100 0 -1 0\n' "$pid" "$comm" "$state" "$ppid" > "$GAMECTL_PROC_ROOT/$pid/stat"
+            printf '%s\n' "$comm" > "$GAMECTL_PROC_ROOT/$pid/comm"
+            printf '%s' "$cmd" | tr ' ' '\0' > "$GAMECTL_PROC_ROOT/$pid/cmdline"
+        }
+        _mk_proc 100 1 S "umu-run" "/usr/bin/umu-run Game.exe"
+        _mk_proc 101 100 S "proton" "python3 /proton waitforexitandrun"
+        _mk_proc 102 101 S "wineserver" "/proton/bin/wineserver"
+        _mk_proc 103 101 S "winedevice.exe" 'C:\windows\system32\winedevice.exe'
+        _mk_proc 104 101 S "services.exe" 'C:\windows\system32\services.exe'
+        _mk_proc 105 101 S "Game.exe" 'Z:\games\MyGame\Game.exe'
+        _mk_proc 106 101 Z "Game.exe" 'Z:\games\MyGame\Game.exe'
+
+        source "$REPO_ROOT/src/core/00_header.sh"
+        source "$REPO_ROOT/src/core/10_utils.sh"
+        source "$REPO_ROOT/src/core/12_tui_primitives.sh"
+        source "$REPO_ROOT/src/core/18_process_runtime.sh"
+        source "$REPO_ROOT/src/runners/55_live_control.sh"
+
+        local resolved=""
+        resolved=$(resolve_game_target_pid 100 "" "Game.exe")
+        [ "$resolved" = "105" ] || exit 1
+
+        # cgroup.procs source finds deepest .exe even when wrapper is outside tree
+        mkdir -p "$GAMECTL_CGROUP_ROOT/gamectl-test-100.scope"
+        printf '102\n103\n105\n' > "$GAMECTL_CGROUP_ROOT/gamectl-test-100.scope/cgroup.procs"
+        resolved=$(resolve_game_target_pid 100 "gamectl-test-100" "Other.exe")
+        [ "$resolved" = "105" ] || exit 1
+
+        # Fallback to wrapper_pid if only boilerplate children exist
+        rm -rf "$GAMECTL_PROC_ROOT/105"
+        resolved=$(resolve_game_target_pid 100 "" "Game.exe")
+        [ "$resolved" = "100" ] || exit 1
+    )
+}
+run_test "Real Child-PID Resolver & Boilerplate Wine Filter (WP44B-1)" test_wp44b_real_child_pid_resolver_contract
+
+# Test 49: WP44B-2 — Instant Pause/Resume (SIGSTOP/SIGCONT & cgroups v2 Mock)
+test_wp44b_pause_resume_contract() {
+    local t_dir child_pid=""
+    t_dir=$(mktemp -d "${TMPDIR:-/tmp}/gamectl_wp44b_pause_XXXXXX")
+    mkdir -p "$t_dir/home" "$t_dir/runtime/active_games" "$t_dir/game" "$t_dir/bin"
+    (
+        trap 'kill -CONT "${child_pid:-}" 2>/dev/null || true; kill "${child_pid:-}" 2>/dev/null || true; rm -rf "$t_dir"' EXIT
+        export HOME="$t_dir/home"
+        export XDG_RUNTIME_DIR="$t_dir/runtime"
+
+        source "$REPO_ROOT/src/core/00_header.sh"
+        source "$REPO_ROOT/src/core/10_utils.sh"
+        source "$REPO_ROOT/src/core/12_tui_primitives.sh"
+        source "$REPO_ROOT/src/core/18_process_runtime.sh"
+        source "$REPO_ROOT/src/runners/55_live_control.sh"
+
+        sleep 30 &
+        child_pid=$!
+        local info_f="$t_dir/runtime/active_games/${child_pid}.info"
+        printf 'PID=%s\nTITLE=PauseTestGame\nDIR=%s\nBIN=sleep\nLOG=%s/g.log\nSCOPE_UNIT=\nSANDBOXED=0\n' \
+            "$child_pid" "$t_dir/game" "$t_dir" > "$info_f"
+
+        local st_out=""
+        st_out=$(live_cli status) || exit 1
+        grep -Fq $'PauseTestGame\tRUNNING\t' <<< "$st_out" || exit 1
+
+        pause_game_process "$child_pid" >/dev/null || exit 1
+        is_game_paused "$child_pid" "" "$child_pid" || exit 1
+        [ -f "$t_dir/runtime/active_games/${child_pid}.paused" ] || exit 1
+        local p_state=""
+        p_state=$(awk '{print $3}' "/proc/$child_pid/stat" 2>/dev/null || true)
+        [ "$p_state" = "T" ] || [ "$p_state" = "t" ] || exit 1
+
+        st_out=$(live_cli status) || exit 1
+        grep -Fq $'PauseTestGame\tPAUSED\t' <<< "$st_out" || exit 1
+
+        toggle_game_pause "PauseTestGame" >/dev/null || exit 1
+        ! is_game_paused "$child_pid" "" "$child_pid" || exit 1
+        [ ! -f "$t_dir/runtime/active_games/${child_pid}.paused" ] || exit 1
+
+        # Mock systemctl cgroup v2 freeze/thaw path
+        cat <<'EOF' > "$t_dir/bin/systemctl"
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${GAMECTL_SYSCTL_LOG}"
+exit 0
+EOF
+        chmod +x "$t_dir/bin/systemctl"
+        export PATH="$t_dir/bin:$PATH"
+        export GAMECTL_SYSCTL_LOG="$t_dir/sysctl.log"
+        printf 'PID=%s\nTITLE=ScopeGame\nDIR=%s\nBIN=sleep\nLOG=%s/g.log\nSCOPE_UNIT=gamectl-scope-1\nSANDBOXED=0\n' \
+            "$child_pid" "$t_dir/game" "$t_dir" > "$info_f"
+        pause_game_process "$child_pid" >/dev/null || exit 1
+        grep -Fq -- '--user freeze gamectl-scope-1.scope' "$GAMECTL_SYSCTL_LOG" || exit 1
+        resume_game_process "$child_pid" >/dev/null || exit 1
+        grep -Fq -- '--user thaw gamectl-scope-1.scope' "$GAMECTL_SYSCTL_LOG" || exit 1
+
+        # Direct SIGSTOP on wineserver must be refused when no scope exists
+        mkdir -p "$t_dir/proc/200"
+        printf '200 (wineserver) S 1 200 200 0 -1 0\n' > "$t_dir/proc/200/stat"
+        printf 'wineserver\n' > "$t_dir/proc/200/comm"
+        printf 'wineserver' > "$t_dir/proc/200/cmdline"
+        list_active_games() { printf '200\x1fWineOnly\x1f%s\x1fg.exe\x1f%s/g.log\x1f%s\x1f\n' "$t_dir/game" "$t_dir" "$info_f"; }
+        local err_out="" rc=0
+        err_out=$(GAMECTL_PROC_ROOT="$t_dir/proc" pause_game_process 200 2>&1) || rc=$?
+        [ "$rc" -ne 0 ] || exit 1
+        grep -Fq 'Refusing to SIGSTOP wineserver' <<< "$err_out" || exit 1
+    )
+}
+run_test "Instant Pause/Resume (SIGSTOP/SIGCONT, cgroups & wineserver guard, WP44B-2)" test_wp44b_pause_resume_contract
+
+# Test 50: WP44B-3 — In-Prefix Trainer (pfx run, .trainers/, AC Hard-Stop, Save Gate & PROTON_REMOTE_DEBUG_CMD)
+test_wp44b_in_prefix_trainer_contract() {
+    local t_dir
+    t_dir=$(mktemp -d "${TMPDIR:-/tmp}/gamectl_wp44b_trainer_XXXXXX")
+    mkdir -p "$t_dir/home" "$t_dir/runtime" "$t_dir/game/.trainers" "$t_dir/game/saves" "$t_dir/game/pfx" "$t_dir/outside" "$t_dir/bin"
+    (
+        trap 'rm -rf "$t_dir"' EXIT
+        export HOME="$t_dir/home"
+        export XDG_RUNTIME_DIR="$t_dir/runtime"
+
+        printf 'save_data\n' > "$t_dir/game/saves/slot.dat"
+        touch "$t_dir/game/.trainers/GoodTrainer.exe"
+        touch "$t_dir/outside/EvilEscape.exe"
+        ln -s "$t_dir/outside/EvilEscape.exe" "$t_dir/game/.trainers/EscapeLink.exe"
+
+        cat <<'EOF' > "$t_dir/bin/wine"
+#!/usr/bin/env bash
+printf 'WINEPREFIX=%s ARGS=%s\n' "${WINEPREFIX:-}" "$*" > "${GAMECTL_WINE_LOG}"
+exit 0
+EOF
+        chmod +x "$t_dir/bin/wine"
+        export PATH="$t_dir/bin:$PATH"
+        export GAMECTL_WINE_LOG="$t_dir/wine.log"
+
+        source "$REPO_ROOT/src/core/00_header.sh"
+        source "$REPO_ROOT/src/core/10_utils.sh"
+        source "$REPO_ROOT/src/core/12_tui_primitives.sh"
+        source "$REPO_ROOT/src/core/14_saves.sh"
+        source "$REPO_ROOT/src/core/18_process_runtime.sh"
+        source "$REPO_ROOT/src/runners/40_wrappers.sh"
+        source "$REPO_ROOT/src/runners/41_proton_prefix.sh"
+        source "$REPO_ROOT/src/runners/55_live_control.sh"
+
+        # 1. Registry lists GoodTrainer.exe and rejects traversal symlink
+        local t_list=""
+        t_list=$(list_game_trainers "$t_dir/game")
+        grep -Fxq "GoodTrainer.exe" <<< "$t_list" || exit 1
+        ! grep -Fq "EscapeLink.exe" <<< "$t_list" || exit 1
+
+        # 2. pfx run executes trainer inside WINEPREFIX="$dir/pfx"
+        find_runner() { echo "$t_dir/bin/wine"; }
+        manage_prefix "$t_dir/game" run "$t_dir/game/.trainers/GoodTrainer.exe" --silent >/dev/null || exit 1
+        grep -Fq "WINEPREFIX=$t_dir/game/pfx" "$GAMECTL_WINE_LOG" || exit 1
+        grep -Fq "GoodTrainer.exe --silent" "$GAMECTL_WINE_LOG" || exit 1
+
+        # 3. Auto save-snapshot gate runs before trainer launch & aborts on backup failure
+        rm -rf "$t_dir/game/.save_snapshots"
+        launch_game_trainer "$t_dir/game" "GoodTrainer.exe" >/dev/null || exit 1
+        [ -d "$t_dir/game/.save_snapshots/slot1" ] || exit 1
+
+        backup_save() { return 1; }
+        local rc=0
+        launch_game_trainer "$t_dir/game" "GoodTrainer.exe" >/dev/null 2>&1 || rc=$?
+        [ "$rc" -ne 0 ] || exit 1
+        unset -f backup_save
+
+        # 4. Anti-Cheat Hard-Stop default vs --force & --dry-run
+        touch "$t_dir/game/EasyAntiCheat_x64.dll"
+        rc=0
+        launch_game_trainer "$t_dir/game" "GoodTrainer.exe" >/dev/null 2>&1 || rc=$?
+        [ "$rc" -ne 0 ] || exit 1
+
+        local dry_out=""
+        dry_out=$(launch_game_trainer "$t_dir/game" "GoodTrainer.exe" --force --dry-run 2>&1) || exit 1
+        grep -Fq "[DRY-RUN]" <<< "$dry_out" || exit 1
+
+        # 5. GAMECTL_TRAINER_EXE -> GAMECTL_RESOLVED_TRAINER_CMD hook
+        rm -f "$t_dir/game/EasyAntiCheat_x64.dll"
+        GAMECTL_TRAINER_EXE="$t_dir/game/.trainers/GoodTrainer.exe" prepare_launch_trainer_env "$t_dir/game" || exit 1
+        [ "$GAMECTL_RESOLVED_TRAINER_CMD" = "$t_dir/game/.trainers/GoodTrainer.exe" ] || exit 1
+    )
+}
+run_test "In-Prefix Trainer (pfx run, .trainers/, AC Hard-Stop & Save Gate, WP44B-3)" test_wp44b_in_prefix_trainer_contract
+
+# Test 51: WP44B-4 — External Tool Bridge & doctor Layer 8 ptrace_scope Probe
+test_wp44b_external_tool_bridge_and_doctor_contract() {
+    local t_dir child_pid=""
+    t_dir=$(mktemp -d "${TMPDIR:-/tmp}/gamectl_wp44b_bridge_XXXXXX")
+    mkdir -p "$t_dir/home/.config/gamectl" "$t_dir/runtime/active_games" "$t_dir/game/saves" "$t_dir/bin" "$t_dir/empty_bin"
+    (
+        trap 'kill "${child_pid:-}" 2>/dev/null || true; rm -rf "$t_dir"' EXIT
+        export HOME="$t_dir/home"
+        export XDG_RUNTIME_DIR="$t_dir/runtime"
+        printf 'save\n' > "$t_dir/game/saves/data.bin"
+
+        source "$REPO_ROOT/src/core/00_header.sh"
+        source "$REPO_ROOT/src/core/10_utils.sh"
+        source "$REPO_ROOT/src/core/12_tui_primitives.sh"
+        source "$REPO_ROOT/src/core/14_saves.sh"
+        source "$REPO_ROOT/src/core/18_process_runtime.sh"
+        source "$REPO_ROOT/src/runners/40_wrappers.sh"
+        source "$REPO_ROOT/src/runners/42_graphics_isolation.sh"
+        source "$REPO_ROOT/src/runners/55_live_control.sh"
+        source "$REPO_ROOT/src/diagnostics/60_doctor.sh"
+
+        sleep 30 &
+        child_pid=$!
+        printf 'PID=%s\nTITLE=BridgeGame\nDIR=%s\nBIN=game.bin\nLOG=%s/g.log\nSCOPE_UNIT=\nSANDBOXED=1\n' \
+            "$child_pid" "$t_dir/game" "$t_dir" > "$t_dir/runtime/active_games/${child_pid}.info"
+
+        # 1. Missing optional tool fails cleanly with [OPT] and exit 127
+        local rc=0 out=""
+        out=$(PATH="$t_dir/empty_bin:/usr/bin:/bin" attach_external_tool "$child_pid" scanmem 2>&1) || rc=$?
+        if ! command -v scanmem >/dev/null 2>&1; then
+            [ "$rc" -eq 127 ] || exit 1
+            grep -Fq "[OPT]" <<< "$out" || exit 1
+        fi
+
+        # 2. Mock scanmem verifies target PID, sandbox warning, ptrace warning & AC hard-stop
+        cat <<'EOF' > "$t_dir/bin/scanmem"
+#!/usr/bin/env bash
+printf 'SCANMEM_ARGS=%s\n' "$*" > "${GAMECTL_SCANMEM_LOG}"
+exit 0
+EOF
+        chmod +x "$t_dir/bin/scanmem"
+        printf '1\n' > "$t_dir/ptrace_scope"
+        export GAMECTL_PTRACE_SCOPE_FILE="$t_dir/ptrace_scope"
+        export GAMECTL_SCANMEM_LOG="$t_dir/scanmem.log"
+
+        out=$(PATH="$t_dir/bin:$PATH" attach_external_tool "$child_pid" scanmem 2>&1) || exit 1
+        grep -Fq -- "--sandbox" <<< "$out" || exit 1
+        grep -Fq -- "ptrace_scope=1" <<< "$out" || exit 1
+        grep -Fq -- "SCANMEM_ARGS=-p $child_pid" "$GAMECTL_SCANMEM_LOG" || exit 1
+        [ -d "$t_dir/game/.save_snapshots/slot1" ] || exit 1
+
+        touch "$t_dir/game/BattlEye_x64.dll"
+        rc=0
+        PATH="$t_dir/bin:$PATH" attach_external_tool "$child_pid" scanmem >/dev/null 2>&1 || rc=$?
+        [ "$rc" -ne 0 ] || exit 1
+        out=$(PATH="$t_dir/bin:$PATH" attach_external_tool "$child_pid" scanmem --force --dry-run 2>&1) || exit 1
+        grep -Fq "[DRY-RUN]" <<< "$out" || exit 1
+
+        # 3. doctor Layer 8 ptrace_scope probe (0 -> [READY], 1 -> [INFO], 2 -> [WARN]) and Live Tools [OPT]
+        local doc_out=""
+        doc_out=$(GAMECTL_PTRACE_SCOPE_FILE="$t_dir/ptrace_scope" doctor_audit 2>&1 | sed -r 's/\x1B\[[0-9;]*[mK]//g' || true)
+        grep -Fq "Yama ptrace_scope" <<< "$doc_out" || exit 1
+        grep -Fq "ptrace_scope=1" <<< "$doc_out" || exit 1
+        grep -Fq "Live Tools" <<< "$doc_out" || exit 1
+
+        printf '0\n' > "$t_dir/ptrace_scope"
+        doc_out=$(GAMECTL_PTRACE_SCOPE_FILE="$t_dir/ptrace_scope" doctor_audit 2>&1 | sed -r 's/\x1B\[[0-9;]*[mK]//g' || true)
+        grep -Fq "[READY] (ptrace_scope=0" <<< "$doc_out" || exit 1
+
+        printf '2\n' > "$t_dir/ptrace_scope"
+        doc_out=$(PATH="$t_dir/empty_bin:/usr/bin:/bin" GAMECTL_PTRACE_SCOPE_FILE="$t_dir/ptrace_scope" doctor_audit 2>&1 | sed -r 's/\x1B\[[0-9;]*[mK]//g' || true)
+        grep -Fq "[WARN] ptrace_scope=2" <<< "$doc_out" || exit 1
+        if ! command -v scanmem >/dev/null 2>&1 && ! command -v PINCE >/dev/null 2>&1 && ! command -v pince >/dev/null 2>&1 && ! command -v ceserver >/dev/null 2>&1; then
+            grep -Fq "Live Tools" <<< "$doc_out" && grep -Fq "[OPT]" <<< "$doc_out" || exit 1
+        fi
+    )
+}
+run_test "External Tool Bridge & doctor Layer 8 ptrace_scope Probe (WP44B-4)" test_wp44b_external_tool_bridge_and_doctor_contract
+
 echo
 if [ "$FAILED_TESTS" -eq 0 ] && [ "$TOTAL_TESTS" -gt 0 ]; then
     echo "${C_GREEN}[ VERIFIED ] All remediation contracts passed with Exit 0 ($PASSED_TESTS/$TOTAL_TESTS).${C_RST}"
