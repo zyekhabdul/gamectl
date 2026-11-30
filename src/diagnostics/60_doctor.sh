@@ -250,6 +250,36 @@ doctor_audit() {
         warn_cnt=$((warn_cnt + 1))
     fi
 
+    local ptrace_val="unknown"
+    declare -F read_ptrace_scope >/dev/null 2>&1 && ptrace_val="$(read_ptrace_scope)"
+    case "$ptrace_val" in
+        0)
+            echo "    • $(printf '%-18s' "Yama ptrace_scope") : ${UI_GREEN}[READY]${UI_RST} ${UI_DIM}(ptrace_scope=0; unrestricted user ptrace)${UI_RST}"
+            pass_cnt=$((pass_cnt + 1))
+            ;;
+        1)
+            echo "    • $(printf '%-18s' "Yama ptrace_scope") : ${UI_DIM}[INFO]${UI_RST} ${UI_DIM}ptrace_scope=1 (parent/child attach supported via gamectl HUD)${UI_RST}"
+            ;;
+        2|3)
+            echo "    • $(printf '%-18s' "Yama ptrace_scope") : ${UI_AMBER}[WARN]${UI_RST} ptrace_scope=$ptrace_val restricts user-level process attach"
+            warn_cnt=$((warn_cnt + 1))
+            ;;
+        *)
+            echo "    • $(printf '%-18s' "Yama ptrace_scope") : ${UI_DIM}[INFO]${UI_RST} ${UI_DIM}Yama ptrace_scope unavailable (non-Yama kernel)${UI_RST}"
+            ;;
+    esac
+
+    local live_found=""
+    command -v scanmem >/dev/null 2>&1 && live_found="scanmem"
+    { command -v PINCE >/dev/null 2>&1 || command -v pince >/dev/null 2>&1; } && live_found="${live_found:+${live_found}, }PINCE"
+    command -v ceserver >/dev/null 2>&1 && live_found="${live_found:+${live_found}, }ceserver"
+    if [ -n "$live_found" ]; then
+        echo "    • $(printf '%-18s' "Live Tools") : ${UI_GREEN}[READY]${UI_RST} ${UI_DIM}($live_found)${UI_RST}"
+        pass_cnt=$((pass_cnt + 1))
+    else
+        echo "    • $(printf '%-18s' "Live Tools") : ${UI_DIM}[OPT]${UI_RST} Optional (Install scanmem, PINCE, or ceserver for live attach bridge)"
+    fi
+
     # Hardware GPU & Mesa Driver Health
     echo
     echo "  ${UI_PURPLE}[HARDWARE] GPU Controller & Mesa Driver Health${UI_RST}"

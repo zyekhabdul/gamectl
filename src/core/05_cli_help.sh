@@ -82,7 +82,17 @@ Usage:
   gamectl proton-install [tag|latest] Headless GE-Proton installer
   gamectl proton-remove <tag> Safely remove an installed GE-Proton version
   gamectl pfx <dir> [action] [args...] [--dry-run]
-                      Wine prefix Swiss Army knife (winecfg/regedit/cmd/shell/kill/clean/winetricks)
+                      Wine prefix Swiss Army knife (winecfg/regedit/cmd/run/shell/kill/clean/winetricks)
+  gamectl pause <pid|dir|title> [--dry-run]
+                      Pause active game process (cgroups v2 freeze or targeted SIGSTOP)
+  gamectl resume <pid|dir|title> [--dry-run]
+                      Resume paused game process (cgroups v2 thaw or SIGCONT)
+  gamectl toggle-pause <pid|dir|title> [--dry-run]
+                      Toggle paused state of active game process
+  gamectl live <pause|resume|toggle-pause|status|attach> [args...]
+                      Live process control & optional tool bridge (scanmem/pince/ceserver)
+  gamectl trainer <dir> [trainer_path] [--force] [--dry-run]
+                      Launch verified trainer inside game prefix (.trainers/, snapshot & AC guarded)
   gamectl protondb <appid|dir>
                       Query ProtonDB community rating & launch recommendations
   gamectl make-desktop <dir> [title]

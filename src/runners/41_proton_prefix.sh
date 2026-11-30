@@ -277,7 +277,7 @@ EOF
                 return 127
             fi
         else
-            echo "Usage: gamectl pfx <game_dir> [winecfg|regedit|cmd|shell|kill|clean|winetricks] [args...]" >&2
+            echo "Usage: gamectl pfx <game_dir> [winecfg|regedit|cmd|run|shell|kill|clean|winetricks] [args...]" >&2
             return 1
         fi
     fi
@@ -416,6 +416,36 @@ EOF
                 esac
             )
             ;;
+        run)
+            local target_exec="${1:-}"
+            shift || true
+            if [ -z "$target_exec" ] || [[ "$target_exec" == *[$'\n\r']* ]] || [ ! -f "$target_exec" ]; then
+                echo "[ERROR] Missing or invalid executable for 'pfx run': ${target_exec:-<empty>}" >&2
+                return 1
+            fi
+            mkdir -p "$pfx_dir"
+            prepare_windows_runner_env "$runner_bin" "$game_dir" "$appid" "auto" "0"
+            echo "[INFO] Executing $(basename "$target_exec") inside prefix: $pfx_dir (Runner: $runner_bin)..."
+            (
+                export WINEPREFIX="$GAMECTL_WIN_PFX_DIR" \
+                    GAMEID="$GAMECTL_WIN_UMU_GAMEID" \
+                    STEAM_COMPAT_APP_ID="$GAMECTL_WIN_APPID" \
+                    SteamAppId="$GAMECTL_WIN_APPID" \
+                    SteamGameId="$GAMECTL_WIN_APPID"
+                if [ "$GAMECTL_WIN_RUNNER_KIND" = "proton" ] || [ "$GAMECTL_WIN_RUNNER_KIND" = "umu" ]; then
+                    export PROTON_USE_WINED3D="$GAMECTL_WIN_PROTON_WINED3D"
+                    [ "$GAMECTL_WIN_DISABLE_PROTONFIXES" = "1" ] && export PROTONFIXES_DISABLE=1
+                fi
+                case "$GAMECTL_WIN_RUNNER_KIND" in
+                    umu) "$runner_bin" "$target_exec" "$@" ;;
+                    proton)
+                        export STEAM_COMPAT_CLIENT_INSTALL_PATH="$GAMECTL_WIN_STEAM_ROOT" \
+                            STEAM_COMPAT_DATA_PATH="$game_dir"
+                        "$runner_bin" run "$target_exec" "$@" ;;
+                    *) "$runner_bin" "$target_exec" "$@" ;;
+                esac
+            )
+            ;;
         winetricks)
             if ! command -v winetricks >/dev/null 2>&1; then
                 echo "[ERROR] 'winetricks' binary not found on host system." >&2
@@ -428,7 +458,7 @@ EOF
             ;;
         *)
             echo "[ERROR] Unknown prefix action: '$action'" >&2
-            echo "Supported actions: winecfg, regedit, cmd, shell, kill, clean, winetricks" >&2
+            echo "Supported actions: winecfg, regedit, cmd, run, shell, kill, clean, winetricks" >&2
             return 1
             ;;
     esac

@@ -71,9 +71,24 @@ case "${1:-}" in
         if [ -n "${2:-}" ]; then
             manage_prefix "$2" "${3:-}" "${@:4}"
         else
-            echo "Usage: gamectl pfx <game_dir> [winecfg|regedit|cmd|shell|kill|clean|winetricks] [args...]"
+            echo "Usage: gamectl pfx <game_dir> [winecfg|regedit|cmd|run|shell|kill|clean|winetricks] [args...]"
             exit 1
         fi
+        ;;
+    pause)
+        pause_game_process "${@:2}"
+        ;;
+    resume)
+        resume_game_process "${@:2}"
+        ;;
+    toggle-pause)
+        toggle_game_pause "${@:2}"
+        ;;
+    live)
+        live_cli "${@:2}"
+        ;;
+    trainer)
+        launch_game_trainer "${@:2}"
         ;;
     protondb|pdb)
         if [ -n "${2:-}" ]; then

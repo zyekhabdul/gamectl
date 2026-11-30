@@ -14,7 +14,7 @@ _gamectl_completions() {
         cword=$COMP_CWORD
     fi
 
-    local commands="menu dashboard library list-ui config configure doctor audit stores gog install-gog gog-install import gog-import epic amazon auth search-stores search_stores launch run configure-wrappers set-id set-id-interactive generate-steamid get-gamescope-args get-resolution get-steam-root get-steam-libraries steam-libs download downloads download-status entitle adopt-steam unlock inject fetch-dlc sync-steam ensure-downloader detect-gpu check-scope check-sandbox list list-formatted search logs fix-check check-fix fix-install install-fix apply-fix fix-revert revert-fix restart-steam reload-steam fetch-manifest manifest deploy-manifest deploy-sls harvest-dlc dlc-manifests fetch-dlc-manifests login-luatools auth-luatools auth-status luatools-status detect-steamstub steamstub check-stub unpack-stub unpack steamless setup-gbe gbe-setup gbe-install install-gbe setup-screamapi screamapi-setup install-screamapi setup-runtime runtime-setup install-runtime backup backup-save restore restore-save sync sync-remote sync-companion sync-tuf sync-pull pull-remote pull-companion pull-tuf lan-pull mesh-pull lan-share mesh-share peers mod-overrides onlinefix onlinefix-setup detect-overrides dll-overrides proton-list proton-install proton-remove pfx prefix protondb pdb make-desktop desktop-entry fetch-art fetch-artwork get-art get-steam-grid add-to-steam add-steam get-steam-shortcuts --help --version -h -v --list --list-formatted --search --logs --sync --sync-pull --backup --restore --download --downloads --download-status --inject --fetch-dlc --sync-steam --dashboard --preview --preview-dashboard --preview-search --preview-download"
+    local commands="menu dashboard library list-ui config configure doctor audit stores gog install-gog gog-install import gog-import epic amazon auth search-stores search_stores launch run configure-wrappers set-id set-id-interactive generate-steamid get-gamescope-args get-resolution get-steam-root get-steam-libraries steam-libs download downloads download-status entitle adopt-steam unlock inject fetch-dlc sync-steam ensure-downloader detect-gpu check-scope check-sandbox list list-formatted search logs fix-check check-fix fix-install install-fix apply-fix fix-revert revert-fix restart-steam reload-steam fetch-manifest manifest deploy-manifest deploy-sls harvest-dlc dlc-manifests fetch-dlc-manifests login-luatools auth-luatools auth-status luatools-status detect-steamstub steamstub check-stub unpack-stub unpack steamless setup-gbe gbe-setup gbe-install install-gbe setup-screamapi screamapi-setup install-screamapi setup-runtime runtime-setup install-runtime backup backup-save restore restore-save sync sync-remote sync-companion sync-tuf sync-pull pull-remote pull-companion pull-tuf lan-pull mesh-pull lan-share mesh-share peers mod-overrides onlinefix onlinefix-setup detect-overrides dll-overrides proton-list proton-install proton-remove pfx prefix pause resume toggle-pause live trainer protondb pdb make-desktop desktop-entry fetch-art fetch-artwork get-art get-steam-grid add-to-steam add-steam get-steam-shortcuts --help --version -h -v --list --list-formatted --search --logs --sync --sync-pull --backup --restore --download --downloads --download-status --inject --fetch-dlc --sync-steam --dashboard --preview --preview-dashboard --preview-search --preview-download"
     local download_opts="--raw --inject-only --all --foreground -f --standalone --sls --source --os --allow-dlc --no-lan"
     local inject_opts="--all --no-sync"
     local launch_opts="--hud --no-hud --mangohud --no-mangohud --gamemode --no-gamemode --gamescope --no-gamescope --fsr --no-fsr --glthread --no-glthread --scope --no-scope --prime --no-prime --sandbox --no-sandbox"
@@ -94,9 +94,39 @@ _gamectl_completions() {
             if [ "$cword" -eq 2 ]; then
                 _complete_path
             elif [ "$cword" -eq 3 ]; then
-                COMPREPLY=( $(compgen -W "winecfg regedit cmd shell kill clean winetricks" -- "$cur") )
+                COMPREPLY=( $(compgen -W "winecfg regedit cmd run shell kill clean winetricks" -- "$cur") )
+            elif [ "${words[3]:-}" = "run" ] && [ "$cword" -ge 4 ]; then
+                _complete_path
             elif [[ "$cur" == -* ]]; then
                 COMPREPLY=( $(compgen -W "--dry-run -n" -- "$cur") )
+            fi
+            return 0
+            ;;
+        pause|resume|toggle-pause)
+            if [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--dry-run -n --help -h" -- "$cur") )
+            else
+                _complete_path
+            fi
+            return 0
+            ;;
+        live)
+            if [ "$cword" -eq 2 ]; then
+                COMPREPLY=( $(compgen -W "pause resume toggle-pause status attach --help" -- "$cur") )
+            elif [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--force -f --dry-run -n --help -h" -- "$cur") )
+            elif [ "${words[2]:-}" = "attach" ] && [ "$cword" -eq 4 ]; then
+                COMPREPLY=( $(compgen -W "scanmem pince ceserver" -- "$cur") )
+            else
+                _complete_path
+            fi
+            return 0
+            ;;
+        trainer)
+            if [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--force -f --dry-run -n --help -h" -- "$cur") )
+            else
+                _complete_path
             fi
             return 0
             ;;

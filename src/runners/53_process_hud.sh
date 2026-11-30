@@ -54,12 +54,30 @@ game_controller_hud() {
     while true; do
         local is_alive=0
         is_pid_running "$game_pid" && is_alive=1
+        local s_unit="" is_sandboxed="0" target_pid="$game_pid" is_paused=0
+        [ -f "$info_file" ] && s_unit=$(grep -E '^SCOPE_UNIT=' "$info_file" 2>/dev/null | cut -d'=' -f2- || true)
+        [ -f "$info_file" ] && is_sandboxed=$(grep -E '^SANDBOXED=' "$info_file" 2>/dev/null | cut -d'=' -f2- || true)
+        [ -z "$is_sandboxed" ] && is_sandboxed="0"
+        if [ "$is_alive" -eq 1 ] && declare -F resolve_game_target_pid >/dev/null 2>&1; then
+            target_pid=$(resolve_game_target_pid "$game_pid" "$s_unit" "$gbin")
+            is_game_paused "$game_pid" "$s_unit" "$target_pid" && is_paused=1
+        fi
 
         local status_badge="[TERMINATED / EXITED]"
         local status_color="\033[38;5;111m"
-        if [ "$is_alive" -eq 1 ]; then
+        if [ "$is_alive" -eq 1 ] && [ "$is_paused" -eq 1 ]; then
+            status_badge="[PAUSED]"
+            status_color="\033[38;5;214m"
+        elif [ "$is_alive" -eq 1 ]; then
             status_badge="[RUNNING]"
             status_color="\033[38;5;120m"
+        fi
+
+        local pause_label="Pause Game (SIGSTOP/Freeze)"
+        local pause_desc="Send SIGSTOP / cgroup freeze to target PID $target_pid"
+        if [ "$is_paused" -eq 1 ]; then
+            pause_label="Resume Game (SIGCONT/Thaw)"
+            pause_desc="Send SIGCONT / cgroup thaw to target PID $target_pid"
         fi
 
         local hud_palette
@@ -70,6 +88,9 @@ game_controller_hud() {
 3	Live Game Log Stream	View recent process output & runtime traces
 4	Stop Game (SIGTERM)	Send graceful shutdown signal to process
 5	Force Kill Game (SIGKILL)	Emergency teardown & terminate wineserver
+6	$pause_label	$pause_desc
+7	Launch Trainer (.trainers/ / In-Prefix)	Run verified trainer inside game prefix (snapshot + AC guarded)
+8	Attach External Tool (scanmem / PINCE / ceserver)	Attach optional memory tool to target PID $target_pid
 EOF
 )
         else
@@ -86,6 +107,8 @@ EOF
 
         export GAMECTL_HUD_TITLE="$title"
         export GAMECTL_HUD_PID="$game_pid"
+        export GAMECTL_HUD_TARGET_PID="$target_pid"
+        export GAMECTL_HUD_SANDBOX="$is_sandboxed"
         export GAMECTL_HUD_RUN_TYPE="$run_type"
         export GAMECTL_HUD_COLOR="$status_color"
         export GAMECTL_HUD_BADGE="$status_badge"
@@ -93,7 +116,7 @@ EOF
         export GAMECTL_HUD_HINT="$log_hint"
 
         local preview_cmd
-        preview_cmd='printf "\033[38;5;60m╭─ PROCESS STATUS ────────────────────────────────────╮\033[0m\n  Target Game : \033[1m%s\033[0m\n  Process PID : \033[1m%s\033[0m (%s)\n  Status      : %b%s\033[0m\n  Log File    : %s\n\033[38;5;60m╰─────────────────────────────────────────────────────╯\033[0m\n" "$GAMECTL_HUD_TITLE" "$GAMECTL_HUD_PID" "$GAMECTL_HUD_RUN_TYPE" "$GAMECTL_HUD_COLOR" "$GAMECTL_HUD_BADGE" "$GAMECTL_HUD_LOG"; if [ -n "$GAMECTL_HUD_HINT" ]; then printf "  \033[38;5;214m[HINT]\033[0m %s\n" "$GAMECTL_HUD_HINT"; fi; printf "\033[38;5;60m╭─ RECENT LOG TAIL (Last 15 lines) ──────────────────╮\033[0m\n"; if [ -n "$GAMECTL_HUD_LOG" ] && [ -f "$GAMECTL_HUD_LOG" ]; then tail -n 15 "$GAMECTL_HUD_LOG" 2>/dev/null; else echo "  (No logs recorded)"; fi'
+        preview_cmd='printf "\033[38;5;60m╭─ PROCESS STATUS ────────────────────────────────────╮\033[0m\n  Target Game : \033[1m%s\033[0m\n  Wrapper PID : \033[1m%s\033[0m (%s)\n  Target PID  : \033[1m%s\033[0m  Sandbox: %s\n  Status      : %b%s\033[0m\n  Log File    : %s\n\033[38;5;60m╰─────────────────────────────────────────────────────╯\033[0m\n" "$GAMECTL_HUD_TITLE" "$GAMECTL_HUD_PID" "$GAMECTL_HUD_RUN_TYPE" "$GAMECTL_HUD_TARGET_PID" "$GAMECTL_HUD_SANDBOX" "$GAMECTL_HUD_COLOR" "$GAMECTL_HUD_BADGE" "$GAMECTL_HUD_LOG"; if [ -n "$GAMECTL_HUD_HINT" ]; then printf "  \033[38;5;214m[HINT]\033[0m %s\n" "$GAMECTL_HUD_HINT"; fi; printf "\033[38;5;60m╭─ RECENT LOG TAIL (Last 15 lines) ──────────────────╮\033[0m\n"; if [ -n "$GAMECTL_HUD_LOG" ] && [ -f "$GAMECTL_HUD_LOG" ]; then tail -n 15 "$GAMECTL_HUD_LOG" 2>/dev/null; else echo "  (No logs recorded)"; fi'
 
         local hud_sel fzf_rc=0
         hud_sel=$(echo "$hud_palette" | fzf \
@@ -151,8 +174,7 @@ EOF
                 fi
                 ;;
             4)
-                local s_unit=""
-                [ -f "$info_file" ] && s_unit=$(grep -E '^SCOPE_UNIT=' "$info_file" 2>/dev/null | cut -d'=' -f2- || true)
+                declare -F _live_resume_raw >/dev/null 2>&1 && _live_resume_raw "$game_pid" "$s_unit" "$target_pid"
                 log_msg "INFO" "LAUNCH" "Sending SIGTERM to process PID $game_pid ($title)..."
                 if [ -n "$s_unit" ]; then
                     systemctl --user stop --no-block "$s_unit.scope" 2>/dev/null || true
@@ -169,7 +191,7 @@ EOF
                     [ -n "$ws_bin" ] && WINEPREFIX="$gdir/pfx" "$ws_bin" -w 2>/dev/null || true # wineserver -w
                 fi
                 if ! is_pid_running "$game_pid"; then
-                    rm -f "$info_file" 2>/dev/null || true; record_game_exit_event "$game_pid" "$title" "$gdir" "$log_file"; notify_tui_listeners
+                    rm -f "$info_file" "${info_file%.info}.paused" 2>/dev/null || true; record_game_exit_event "$game_pid" "$title" "$gdir" "$log_file"; notify_tui_listeners
                     log_msg "INFO" "LAUNCH" "Game '$title' (PID $game_pid) terminated gracefully"
                     tui_modal_notice "Game Stopped" "Game '$title' (PID $game_pid) terminated gracefully." || return $?
                 else
@@ -177,8 +199,7 @@ EOF
                 fi
                 ;;
             5)
-                local s_unit=""
-                [ -f "$info_file" ] && s_unit=$(grep -E '^SCOPE_UNIT=' "$info_file" 2>/dev/null | cut -d'=' -f2- || true)
+                declare -F _live_resume_raw >/dev/null 2>&1 && _live_resume_raw "$game_pid" "$s_unit" "$target_pid"
                 log_msg "WARN" "LAUNCH" "Sending SIGKILL to process PID $game_pid ($title)..."
                 if [ -n "$s_unit" ]; then
                     systemctl --user kill -s SIGKILL "$s_unit.scope" 2>/dev/null || true
@@ -190,9 +211,39 @@ EOF
                     ws_bin="$(get_wineserver_bin "$(find_runner "$gdir" 2>/dev/null || true)" 2>/dev/null || true)"
                     [ -n "$ws_bin" ] && WINEPREFIX="$gdir/pfx" "$ws_bin" -k 2>/dev/null || true # wineserver -k
                 fi
-                rm -f "$info_file" 2>/dev/null || true; record_game_exit_event "$game_pid" "$title" "$gdir" "$log_file"; notify_tui_listeners
+                rm -f "$info_file" "${info_file%.info}.paused" 2>/dev/null || true; record_game_exit_event "$game_pid" "$title" "$gdir" "$log_file"; notify_tui_listeners
                 log_msg "WARN" "LAUNCH" "Game '$title' (PID $game_pid) force-killed"
                 tui_modal_notice "Force Terminated" "Game '$title' (PID $game_pid) force-killed via SIGKILL." || return $?
+                ;;
+            6)
+                local p_out="" p_rc=0
+                p_out=$(toggle_game_pause "$game_pid" 2>&1) || p_rc=$?
+                if [ "$p_rc" -eq 0 ]; then
+                    tui_modal_notice "Process Flow" "$p_out" || return $?
+                else
+                    tui_modal_notice "Pause/Resume Failed" "$p_out" || return $?
+                fi
+                ;;
+            7)
+                local tr_out="" tr_rc=0
+                tr_out=$(launch_game_trainer "$gdir" 2>&1) || tr_rc=$?
+                [ -n "$tr_out" ] && tui_modal_notice "Trainer Launcher" "$tr_out" || true
+                ;;
+            8)
+                local sm_st="[OPT]" pn_st="[OPT]" ce_st="[OPT]"
+                command -v scanmem >/dev/null 2>&1 && sm_st="[READY]"
+                { command -v PINCE >/dev/null 2>&1 || command -v pince >/dev/null 2>&1; } && pn_st="[READY]"
+                command -v ceserver >/dev/null 2>&1 && ce_st="[READY]"
+                local tool_pick=""
+                tool_pick=$(printf 'scanmem\t%s\tTerminal memory scanner (scanmem -p %s)\npince\t%s\tGUI reverse-engineering trainer/debugger (PINCE)\nceserver\t%s\tCheat Engine Linux remote server (ceserver)\n' \
+                    "$sm_st" "$target_pid" "$pn_st" "$ce_st" | \
+                    fzf --delimiter=$'\t' --with-nth=1,2,3 --border-label="  ╢ External Tool Bridge :: $title ╟  " --border-label-pos=2 \
+                        --header="Enter: Attach │ Esc: Cancel" --prompt="Tool > " --reverse 2>/dev/null || true)
+                if [ -n "$tool_pick" ]; then
+                    local chosen_tool
+                    chosen_tool=$(echo "$tool_pick" | awk -F'\t' '{print $1}')
+                    tui_run_engine "Attach $chosen_tool" attach_external_tool "$game_pid" "$chosen_tool" || true
+                fi
                 ;;
             *)
                 return 0
