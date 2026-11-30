@@ -5703,6 +5703,162 @@ EOF
 }
 run_test "External Tool Bridge & doctor Layer 8 ptrace_scope Probe (WP44B-4)" test_wp44b_external_tool_bridge_and_doctor_contract
 
+# Test 52: WP45-4 — Native GOG Engine Adapter Contract (gamectl-core gog via 00_store_interface + 20_store_gog)
+test_wp45_native_gog_core_adapter_contract() {
+    local t_dir
+    t_dir=$(mktemp -d "${TMPDIR:-/tmp}/gamectl_wp45_gog_core_XXXXXX")
+    mkdir -p "$t_dir/bin" "$t_dir/empty_path" "$t_dir/home/.config/gamectl" \
+             "$t_dir/home/GOG Games/Witcher3" "$t_dir/runtime"
+    (
+        trap 'rm -rf "$t_dir"' EXIT
+        export HOME="$t_dir/home" XDG_CONFIG_HOME="$t_dir/home/.config" XDG_RUNTIME_DIR="$t_dir/runtime"
+        export GAMECTL_GOG_AUTH_FILE="$t_dir/home/.config/gamectl/gog_auth.json"
+        printf '{"access_token":"TOK_SECRET_XYZ","refresh_token":"REF_XYZ","user_id":"987654","expires_at_unix":9999999999}\n' > "$GAMECTL_GOG_AUTH_FILE"
+
+        local cmd_tool tool_path
+        for cmd_tool in bash sh env cat mkdir rm cp mv grep awk sed jq curl file zip unzip python3 dirname basename readlink head tail date stat touch tr wc cut find chmod mktemp uname pgrep id; do
+            tool_path="$(command -v "$cmd_tool" 2>/dev/null || true)"
+            [ -n "$tool_path" ] && ln -sf "$tool_path" "$t_dir/empty_path/$cmd_tool"
+        done
+
+        cat <<'EOF' > "$t_dir/bin/gamectl-core"
+#!/usr/bin/env bash
+[ "${1:-}" = "gog" ] || exit 1
+shift
+case "${1:-}" in
+    status) echo "session present (user=987654)" ;;
+    auth-url) echo "https://auth.gog.com/auth?client_id=46899977096215655&response_type=code" ;;
+    list) printf '[{"id":"1207658924","title":"The Witcher 3","slug":"witcher_3","platforms":"windows","worksOn":{"Windows":true,"Linux":false,"Mac":false}},{"id":"142050","title":"FTL","slug":"ftl","platforms":"linux,windows","worksOn":{"Windows":true,"Linux":true,"Mac":false}}]\n' ;;
+    install)
+        shift
+        pid="${1:-}"; shift
+        printf 'CORE_INSTALL=%s %s\n' "$pid" "$*" >> "${GAMECTL_CORE_GOG_LOG}"
+        ;;
+    download-installer)
+        shift
+        pid="${1:-}"; out=""
+        while [ $# -gt 0 ]; do
+            [ "$1" = "--out" ] && out="$2"
+            shift
+        done
+        mkdir -p "$(dirname "$out")"
+        printf '#!/usr/bin/env bash\necho gog_installer\n' > "$out"
+        printf 'CORE_DL_INST=%s %s\n' "$pid" "$out" >> "${GAMECTL_CORE_GOG_LOG}"
+        ;;
+    *) exit 1 ;;
+esac
+EOF
+        chmod +x "$t_dir/bin/gamectl-core"
+
+        printf '{"gameId":"1207658924","name":"The Witcher 3"}\n' > "$t_dir/home/GOG Games/Witcher3/goggame-1207658924.info"
+        touch "$t_dir/home/GOG Games/Witcher3/witcher3.exe"
+        chmod +x "$t_dir/home/GOG Games/Witcher3/witcher3.exe"
+
+        GAMECTL_CORE_GOG_LOG="$t_dir/core.log" \
+        GAMECTL_CORE_BIN="$t_dir/bin/gamectl-core" \
+        PATH="$t_dir/empty_path" bash -c '
+            set -e
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/core/14_saves.sh"
+            source "$1/src/steam/20_discovery.sh"
+            source "$1/src/runners/40_wrappers.sh"
+            source "$1/src/stores/00_store_interface.sh"
+            source "$1/src/diagnostics/60_doctor.sh"
+
+            declare -F resolve_gamectl_core_bin >/dev/null
+            store_gog_available
+            st=$(store_dispatch gog status)
+            grep -Fq "ready (gamectl-core:" <<< "$st"
+            grep -Fq "session present (user=987654)" <<< "$st"
+            ! grep -Fq "TOK_SECRET_XYZ" <<< "$st"
+
+            gog_cli auth-url | grep -Fq "auth.gog.com/auth"
+
+            list_out=$(gog_cli list)
+            grep -Fxq $'\''GOG\t1207658924\tThe Witcher 3\twindows\tINSTALLED'\'' <<< "$list_out"
+            grep -Fxq $'\''GOG\t142050\tFTL\tlinux,windows\tAVAILABLE'\'' <<< "$list_out"
+
+            _gog_init_windows_prefix() { printf "PFX=%s %s\n" "$1" "$2" >> "${GAMECTL_CORE_GOG_LOG}"; }
+            store_dispatch gog download 1207658924 "$2/dl_dry" --dry-run >/dev/null
+            [ ! -d "$2/dl_dry/saves" ]
+
+            store_dispatch gog download 1207658924 "$2/dl_win" >/dev/null
+            [ -d "$2/dl_win/saves" ]
+            grep -Fq "CORE_INSTALL=1207658924 --dir $2/dl_win" "$GAMECTL_CORE_GOG_LOG"
+            grep -Fq "PFX=$2/dl_win 1207658924" "$GAMECTL_CORE_GOG_LOG"
+
+            install_gog_offline() { printf "OFFLINE_INST=%s -> %s\n" "$1" "$2" >> "${GAMECTL_CORE_GOG_LOG}"; }
+            store_dispatch gog download 142050 "$2/dl_linux" --platform linux >/dev/null
+            grep -Fq "CORE_DL_INST=142050" "$GAMECTL_CORE_GOG_LOG"
+            grep -Fq "OFFLINE_INST=" "$GAMECTL_CORE_GOG_LOG"
+
+            doc_out=$(doctor_audit 2>&1 | sed -r '\''s/\x1B\[[0-9;]*[mK]//g'\'' || true)
+            grep -Fq "GOG Store CLI" <<< "$doc_out"
+            grep -Fq "[READY] (native: $2/bin/gamectl-core)" <<< "$doc_out"
+        ' _ "$REPO_ROOT" "$t_dir" || exit 1
+    )
+}
+run_test "Native GOG Core Adapter & Lifecycle Contract (WP45-4)" test_wp45_native_gog_core_adapter_contract
+
+# Test 53: WP45-4 — Public GOG Search Unlock & GOG Free Games Radar (Offline Cache + Security Guards)
+test_wp45_gog_public_search_and_free_games_contract() {
+    local t_dir
+    t_dir=$(mktemp -d "${TMPDIR:-/tmp}/gamectl_wp45_gog_pub_XXXXXX")
+    mkdir -p "$t_dir/home/.cache/gamectl" "$t_dir/home/.config/gamectl" "$t_dir/empty_path"
+    (
+        trap 'rm -rf "$t_dir"' EXIT
+        export HOME="$t_dir/home" XDG_CONFIG_HOME="$t_dir/home/.config" XDG_CACHE_HOME="$t_dir/home/.cache"
+
+        local cmd_tool tool_path
+        for cmd_tool in bash sh env cat mkdir rm cp mv grep awk sed jq curl python3 dirname basename readlink head tail date stat touch tr wc cut find chmod mktemp; do
+            tool_path="$(command -v "$cmd_tool" 2>/dev/null || true)"
+            [ -n "$tool_path" ] && ln -sf "$tool_path" "$t_dir/empty_path/$cmd_tool"
+        done
+
+        PATH="$t_dir/empty_path" bash -c '
+            set -e
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/stores/20_store_gog.sh"
+
+            # Ensure no CLI is available (neither gogdl nor gamectl-core)
+            ! _gog_resolve_cli
+
+            curl() {
+                local u="${@: -1}"
+                if [[ "$u" == *"price=free"* ]]; then
+                    if [ "${GOG_FREE_EVIL:-0}" = "1" ]; then
+                        printf "%s" "{\"products\":[{\"id\":999,\"title\":\"Bad\tFree\",\"url\":\"/en/game/bad\"}]}"
+                    else
+                        printf "%s" "{\"products\":[{\"id\":1453375253,\"title\":\"Shadow Warrior Classic\",\"slug\":\"shadow_warrior_classic\",\"url\":\"/en/game/shadow_warrior_classic\",\"worksOn\":{\"Windows\":true,\"Linux\":false,\"Mac\":false}}]}"
+                    fi
+                else
+                    printf "%s" "{\"products\":[{\"id\":1207658924,\"title\":\"The Witcher 3\",\"worksOn\":{\"Windows\":true,\"Linux\":false}}]}"
+                fi
+            }
+
+            # 1. Public search works cleanly without gogdl/gamectl-core
+            s_out=$(GAMECTL_GOG_SEARCH_URL="https://mock.local/search" store_gog_search "witcher")
+            grep -Fxq $'\''GOG\t1207658924\tThe Witcher 3\twindows\tAVAILABLE'\'' <<< "$s_out"
+
+            # 2. gog_free_games emits 4-col TSV and populates warm cache
+            f_out=$(gog_cli free)
+            grep -Fxq $'\''1453375253\tShadow Warrior Classic\twindows\thttps://www.gog.com/en/game/shadow_warrior_classic'\'' <<< "$f_out"
+            [ -s "$XDG_CACHE_HOME/gamectl/gog_free_games.json" ]
+            gog_cli free --json | grep -Fq "1453375253"
+
+            # 3. Offline reuse of cache succeeds even when network fails
+            curl() { return 99; }
+            f_cached=$(gog_cli free)
+            grep -Fxq "$f_out" <<< "$f_cached"
+
+            # 4. --refresh with control characters fails validation
+            curl() { printf "%s" "{\"products\":[{\"id\":999,\"title\":\"Bad\tFree\",\"url\":\"/en/game/bad\"}]}"; }
+            gog_cli free --refresh 2>/dev/null && exit 1 || true
+        ' _ "$REPO_ROOT" "$t_dir" || exit 1
+    )
+}
+run_test "Public GOG Search & Free Games Radar Contract (WP45-4)" test_wp45_gog_public_search_and_free_games_contract
+
 echo
 if [ "$FAILED_TESTS" -eq 0 ] && [ "$TOTAL_TESTS" -gt 0 ]; then
     echo "${C_GREEN}[ VERIFIED ] All remediation contracts passed with Exit 0 ($PASSED_TESTS/$TOTAL_TESTS).${C_RST}"
