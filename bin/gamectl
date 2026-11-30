@@ -9103,7 +9103,10 @@ _gog_parse_catalog_json() {
         else
             $items[] | [
                 ((.id // "") | tostring), ((.title // .name // "") | tostring),
-                (if (.platforms | type) == "string" and (.platforms | length) > 0 then .platforms else
+                (if (.platforms | type) == "string" and (.platforms | length) > 0 then .platforms
+                 elif (.operatingSystems | type) == "array" and (.operatingSystems | length) > 0 then
+                    ([.operatingSystems[] | tostring | ascii_downcase | if . == "osx" then "mac" else . end] | join(","))
+                 else
                     ([ (if (.worksOn.Linux // .worksOn.linux // false) then "linux" else empty end),
                        (if (.worksOn.Windows // .worksOn.windows // false) then "windows" else empty end),
                        (if (.worksOn.Mac // .worksOn.mac // false) then "mac" else empty end)
@@ -9153,7 +9156,7 @@ store_gog_search() {
     elif command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
         local enc_q api_url api_raw
         enc_q=$(python3 -c "import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1]))" "$query")
-        api_url="${GAMECTL_GOG_SEARCH_URL:-https://embed.gog.com/games/ajax/filtered?mediaType=game&search=${enc_q}}"
+        api_url="${GAMECTL_GOG_SEARCH_URL:-https://catalog.gog.com/v1/catalog?limit=30&query=like:${enc_q}&productType=in:game,pack}"
         api_raw=$(curl -fsS --connect-timeout 5 --max-time 15 "$api_url" 2>/dev/null || true)
         [ -n "$api_raw" ] && { parsed_rows=$(printf '%s' "$api_raw" | _gog_parse_catalog_json) || { echo "[ERROR] Invalid GOG search catalog." >&2; return 1; }; }
     fi
@@ -9192,17 +9195,21 @@ gog_list_owned() {
 _gog_parse_free_games_json() {
     jq -r '
         (if (.products | type) == "array" then .products elif type == "array" then . else error("invalid") end) as $items |
-        if any($items[]?; ((.id // "") | tostring | test("[\\t\\r\\n]")) or ((.title // .name // "") | tostring | test("[\\t\\r\\n]")) or ((.url // "") | tostring | test("[\\t\\r\\n]")) or ((.slug // "") | tostring | test("[\\t\\r\\n]"))) then
+        if any($items[]?; ((.id // "") | tostring | test("[\\t\\r\\n]")) or ((.title // .name // "") | tostring | test("[\\t\\r\\n]")) or ((.storeLink // "") | tostring | test("[\\t\\r\\n]")) or ((.url // "") | tostring | test("[\\t\\r\\n]")) or ((.slug // "") | tostring | test("[\\t\\r\\n]"))) then
             error("TUI free catalog contains TAB, CR or newline")
         else
             $items[] |
             ((.id // "") | tostring) as $id |
             ((.title // .name // $id) | tostring) as $title |
-            ([ (if (.worksOn.Linux // .worksOn.linux // false) then "linux" else empty end),
-               (if (.worksOn.Windows // .worksOn.windows // false) then "windows" else empty end),
-               (if (.worksOn.Mac // .worksOn.mac // false) then "mac" else empty end)
-             ] | join(",") | if length == 0 then "unknown" else . end) as $plats |
-            ((.url // "") | tostring) as $u |
+            (if (.operatingSystems | type) == "array" and (.operatingSystems | length) > 0 then
+                ([.operatingSystems[] | tostring | ascii_downcase | if . == "osx" then "mac" else . end] | join(","))
+             else
+                ([ (if (.worksOn.Linux // .worksOn.linux // false) then "linux" else empty end),
+                   (if (.worksOn.Windows // .worksOn.windows // false) then "windows" else empty end),
+                   (if (.worksOn.Mac // .worksOn.mac // false) then "mac" else empty end)
+                 ] | join(",") | if length == 0 then "unknown" else . end)
+             end) as $plats |
+            ((.storeLink // .url // "") | tostring) as $u |
             ((.slug // "") | tostring) as $slug |
             (if ($u | startswith("http")) then $u
              elif ($u | length) > 0 then ("https://www.gog.com" + $u)
@@ -9227,7 +9234,7 @@ gog_free_games() {
     local cache_file="${XDG_CACHE_HOME:-$HOME/.cache}/gamectl/gog_free_games.json"
     [ "$refresh" -eq 1 ] && rm -f "$cache_file" 2>/dev/null || true
 
-    local free_url="${GAMECTL_GOG_FREE_URL:-https://embed.gog.com/games/ajax/filtered?mediaType=game&price=free}"
+    local free_url="${GAMECTL_GOG_FREE_URL:-https://catalog.gog.com/v1/catalog?limit=48&price=between:0,0&productType=in:game,pack&order=desc:bestselling}"
     local raw_json=""
     if declare -F fetch_cached_json >/dev/null 2>&1; then
         raw_json=$(fetch_cached_json "$free_url" "gog_free_games" 1800 2>/dev/null || true)

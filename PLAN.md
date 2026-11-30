@@ -96,12 +96,12 @@
 - **Langkah Teknis**:
   1. Pindahkan `resolve_gamectl_core_bin()` ke `src/stores/00_store_interface.sh` agar dapat dipakai bersama oleh `20_store_gog.sh` dan `30_store_epic.sh` (simpan guard kompatibilitas bila `30_store_epic.sh` di-source standalone).
   2. Perbarui `src/stores/20_store_gog.sh`:
-     - `_gog_resolve_cli`: dukung `GAMECTL_GOG_ENGINE=auto|core|gogdl|lgogdownloader` (`core` paksa `gamectl-core`, `auto` prioritaskan `gamectl-core` agar standalone menjadi default sesuai filosofi sovereign, fallback `gogdl` -> `lgogdownloader`).
+     - `_gog_resolve_cli`: dukung `GAMECTL_GOG_ENGINE=auto|core` (`core` paksa `gamectl-core`; `auto` cek `gogdl -> lgogdownloader -> gamectl-core` selaras `_epic_resolve_cli` dan menjaga kompatibilitas test WP39).
      - `_gog_auth_session_present`: cek `${GAMECTL_GOG_AUTH_FILE:-$xdg_cfg/gamectl/gog_auth.json}` selain `gogdl`/`lgogdownloader`.
      - `store_gog_status`: tampilkan status `gamectl-core` dan output `gamectl-core gog status`.
-     - `store_gog_search`: **unlock public search** -> jika `gamectl-core` ber-sesi atau `gogdl`/`lgogdownloader` tersedia bisa search, DAN bila belum login / tanpa CLI tetap bisa query API publik `embed.gog.com/games/ajax/filtered` (dengan `validate_tui_fields` & tagging `INSTALLED`/`AVAILABLE`).
+     - `store_gog_search`: **unlock public search** -> jika `gogdl`/`lgogdownloader` tersedia bisa search, DAN bila memakai `gamectl-core` / tanpa CLI tetap query API publik `catalog.gog.com/v1/catalog` (dengan `validate_tui_fields` & tagging `INSTALLED`/`AVAILABLE`).
      - `gog_list_owned`: list seluruh library GOG milik user via `gamectl-core gog list --json` (atau `gogdl`/`lgogdownloader`) tanpa argumen query wajib.
-     - `gog_free_games [--json] [--refresh]`: radar katalog game gratis publik GOG (`https://embed.gog.com/games/ajax/filtered?mediaType=game&price=free`, override `GAMECTL_GOG_FREE_URL`, cache `fetch_cached_json` TTL `1800s`, read-only + browser handoff `https://www.gog.com<url>`, zero CAPTCHA bypass).
+     - `gog_free_games [--json] [--refresh]`: radar katalog game gratis publik GOG (`https://catalog.gog.com/v1/catalog?limit=48&price=between:0,0&productType=in:game,pack&order=desc:bestselling`, override `GAMECTL_GOG_FREE_URL`, cache `fetch_cached_json` TTL `1800s`, read-only + browser handoff `storeLink`, zero CAPTCHA bypass).
      - `store_gog_download`: untuk `gamectl-core`:
        - `--platform windows` (default): jalankan `gamectl-core gog install <id> --dir <target_dir> --platform windows`, lalu init `saves/` & prefix (jika Windows) + `invalidate_scan_cache`.
        - `--platform linux`: jalankan `gamectl-core gog download-installer <id> --out <tmp.sh> --platform linux`, lalu serahkan ke `install_gog_offline <tmp.sh> <target_dir>` + hapus temp installer.
