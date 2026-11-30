@@ -2659,8 +2659,11 @@ test_wp38_store_interface_and_steam_adapter_contract() {
 
         # 1. Sibling loader & registry contracts
         declare -F store_steam_available >/dev/null || exit 1
-        store_list_registered | grep -Fxq "steam" || exit 1
-        store_list_available | grep -Fxq "steam" || exit 1
+        local reg_stores avail_stores
+        reg_stores="$(store_list_registered)"
+        avail_stores="$(store_list_available)"
+        grep -Fxq "steam" <<< "$reg_stores" || exit 1
+        grep -Fxq "steam" <<< "$avail_stores" || exit 1
 
         # 2. store_dispatch rejects unknown store, invalid identifier, and unknown op
         local err_out rc
