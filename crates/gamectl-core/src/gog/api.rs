@@ -409,19 +409,16 @@ pub fn build_chunk_url(endpoint: &GogSecureUrl, compressed_md5: &str) -> Result<
         url = url.replace(&token, &val_str);
     }
 
-    if has_path_placeholder {
-        if let Some(val) = endpoint.parameters.get("path").and_then(Value::as_str)
-            && val.starts_with('/')
-        {
-            // Collapse accidental double slash created when `/{path}` receives `/...`
-            if let Some(scheme_pos) = url.find("://") {
-                let (scheme, rest) = url.split_at(scheme_pos + 3);
-                let fixed_rest = rest.replace("//", "/");
-                url = format!("{scheme}{fixed_rest}");
-            }
-        }
-    } else if url.contains("{path}") {
+    if url.contains("{path}") {
         url = url.replace("{path}", &format!("/{suffix}"));
+    }
+
+    if has_path_placeholder {
+        if let Some(scheme_pos) = url.find("://") {
+            let (scheme, rest) = url.split_at(scheme_pos + 3);
+            let fixed_rest = rest.replace("//", "/");
+            url = format!("{scheme}{fixed_rest}");
+        }
     } else if let Some((base, query)) = url.split_once('?') {
         url = format!("{}/{suffix}?{query}", base.trim_end_matches('/'));
     } else {
@@ -610,6 +607,15 @@ mod tests {
         assert_eq!(
             build_chunk_url(&direct, "0011223344").expect("direct url"),
             "https://cdn.example.com/root/00/11/0011223344?expires=99"
+        );
+
+        let fallback_path = GogSecureUrl {
+            url_format: "https://cdn.gog.com/{path}?token={token}".to_string(),
+            parameters: HashMap::from([("token".to_string(), Value::String("TK".to_string()))]),
+        };
+        assert_eq!(
+            build_chunk_url(&fallback_path, "deadbeef00").expect("fallback {path}"),
+            "https://cdn.gog.com/de/ad/deadbeef00?token=TK"
         );
 
         assert!(build_chunk_url(&endpoint, "../bad").is_err());

@@ -357,29 +357,62 @@ async fn handle_gog(args: &[String]) -> Result<()> {
     }
 }
 
+fn take_opt_val<'a>(
+    args: &[String],
+    idx: &mut usize,
+    flags: &[&'a str],
+) -> Result<Option<(&'a str, String)>> {
+    let cur = &args[*idx];
+    if let Some((flag, val)) = cur.split_once('=') {
+        for &cand in flags {
+            if cand == flag {
+                if val.is_empty() {
+                    return Err(CoreError::InvalidInput(format!(
+                        "option '{flag}' requires a non-empty value"
+                    )));
+                }
+                *idx += 1;
+                return Ok(Some((cand, val.to_string())));
+            }
+        }
+        return Ok(None);
+    }
+    for &cand in flags {
+        if cand == cur && *idx + 1 < args.len() {
+            let val = args[*idx + 1].clone();
+            if val.is_empty() {
+                return Err(CoreError::InvalidInput(format!(
+                    "option '{cand}' requires a non-empty value"
+                )));
+            }
+            *idx += 2;
+            return Ok(Some((cand, val)));
+        }
+    }
+    Ok(None)
+}
+
 fn parse_gog_auth_args(args: &[String]) -> Result<(String, String)> {
     let mut code = String::new();
     let mut json_file = String::new();
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
-            "--code" if i + 1 < args.len() => {
-                code = args[i + 1].clone();
-                i += 2;
+        if let Some((flag, val)) = take_opt_val(args, &mut i, &["--code", "--json"])? {
+            if flag == "--code" {
+                code = val;
+            } else {
+                json_file = val;
             }
-            "--json" if i + 1 < args.len() => {
-                json_file = args[i + 1].clone();
-                i += 2;
-            }
-            arg if !arg.starts_with('-') && code.is_empty() => {
-                code = arg.to_string();
-                i += 1;
-            }
-            other => {
-                return Err(CoreError::InvalidInput(format!(
-                    "unexpected option '{other}' for gog auth"
-                )));
-            }
+            continue;
+        }
+        let arg = args[i].as_str();
+        if !arg.starts_with('-') && code.is_empty() {
+            code = arg.to_string();
+            i += 1;
+        } else {
+            return Err(CoreError::InvalidInput(format!(
+                "unexpected option '{arg}' for gog auth"
+            )));
         }
     }
     Ok((code, json_file))
@@ -436,15 +469,15 @@ fn parse_gog_info_args(args: &[String]) -> Result<(String, String, String)> {
     let mut lang = "en-US".to_string();
     let mut i = 0;
     while i < args.len() {
+        if let Some((flag, val)) = take_opt_val(args, &mut i, &["--platform", "--lang"])? {
+            if flag == "--platform" {
+                platform = val;
+            } else {
+                lang = val;
+            }
+            continue;
+        }
         match args[i].as_str() {
-            "--platform" if i + 1 < args.len() => {
-                platform = args[i + 1].clone();
-                i += 2;
-            }
-            "--lang" if i + 1 < args.len() => {
-                lang = args[i + 1].clone();
-                i += 2;
-            }
             "--json" => i += 1,
             arg if !arg.starts_with('-') && product_id.is_empty() => {
                 product_id = arg.to_string();
@@ -555,19 +588,19 @@ fn parse_gog_install_args(args: &[String]) -> Result<(String, String, String, St
 
     let mut i = 0;
     while i < args.len() {
+        if let Some((flag, val)) = take_opt_val(
+            args,
+            &mut i,
+            &["--dir", "--game-folder", "--platform", "--lang"],
+        )? {
+            match flag {
+                "--dir" | "--game-folder" => target_dir = val,
+                "--platform" => platform = val,
+                _ => lang = val,
+            }
+            continue;
+        }
         match args[i].as_str() {
-            "--dir" | "--game-folder" if i + 1 < args.len() => {
-                target_dir = args[i + 1].clone();
-                i += 2;
-            }
-            "--platform" if i + 1 < args.len() => {
-                platform = args[i + 1].clone();
-                i += 2;
-            }
-            "--lang" if i + 1 < args.len() => {
-                lang = args[i + 1].clone();
-                i += 2;
-            }
             "--dry-run" | "-n" => {
                 dry_run = true;
                 i += 1;
@@ -685,28 +718,24 @@ fn parse_gog_download_installer_args(args: &[String]) -> Result<(String, String,
     let mut i = 0;
 
     while i < args.len() {
-        match args[i].as_str() {
-            "--out" | "-o" if i + 1 < args.len() => {
-                out_file = args[i + 1].clone();
-                i += 2;
+        if let Some((flag, val)) =
+            take_opt_val(args, &mut i, &["--out", "-o", "--platform", "--lang"])?
+        {
+            match flag {
+                "--out" | "-o" => out_file = val,
+                "--platform" => platform = val,
+                _ => lang = val,
             }
-            "--platform" if i + 1 < args.len() => {
-                platform = args[i + 1].clone();
-                i += 2;
-            }
-            "--lang" if i + 1 < args.len() => {
-                lang = args[i + 1].clone();
-                i += 2;
-            }
-            arg if !arg.starts_with('-') && product_id.is_empty() => {
-                product_id = arg.to_string();
-                i += 1;
-            }
-            other => {
-                return Err(CoreError::InvalidInput(format!(
-                    "unexpected option '{other}' for gog download-installer"
-                )));
-            }
+            continue;
+        }
+        let arg = args[i].as_str();
+        if !arg.starts_with('-') && product_id.is_empty() {
+            product_id = arg.to_string();
+            i += 1;
+        } else {
+            return Err(CoreError::InvalidInput(format!(
+                "unexpected option '{arg}' for gog download-installer"
+            )));
         }
     }
 
@@ -896,6 +925,43 @@ mod tests {
             )
         );
         assert!(parse_gog_download_installer_args(&s(&["142050"])).is_err());
+
+        // --flag=value parity + empty rejection
+        assert_eq!(
+            parse_gog_auth_args(&s(&["--code=EQ_CODE"])).expect("auth --code="),
+            ("EQ_CODE".to_string(), String::new())
+        );
+        assert_eq!(
+            parse_gog_install_args(&s(&[
+                "1207658924",
+                "--dir=/games/W3",
+                "--platform=linux",
+                "--lang=pl-PL",
+            ]))
+            .expect("install --flag="),
+            (
+                "1207658924".to_string(),
+                "/games/W3".to_string(),
+                "linux".to_string(),
+                "pl-PL".to_string(),
+                false
+            )
+        );
+        assert_eq!(
+            parse_gog_download_installer_args(&s(&[
+                "142050",
+                "--out=/tmp/a.sh",
+                "--platform=linux",
+            ]))
+            .expect("dl-inst --flag="),
+            (
+                "142050".to_string(),
+                "/tmp/a.sh".to_string(),
+                "linux".to_string(),
+                "en-US".to_string()
+            )
+        );
+        assert!(parse_gog_install_args(&s(&["1207658924", "--dir=/g", "--platform="])).is_err());
     }
 
     #[test]

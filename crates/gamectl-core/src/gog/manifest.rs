@@ -37,6 +37,18 @@ pub struct GogChunk {
     pub size: u64,
 }
 
+impl GogChunk {
+    /// Returns the normalized lowercase CDN/cache hash (`compressedMd5` if set, else `md5`).
+    pub fn effective_hash(&self) -> String {
+        let primary = self.compressed_md5.trim();
+        if !primary.is_empty() {
+            primary.to_ascii_lowercase()
+        } else {
+            self.md5.trim().to_ascii_lowercase()
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GogDepotFile {
     pub path: String,

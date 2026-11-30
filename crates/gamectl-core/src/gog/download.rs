@@ -112,6 +112,7 @@ async fn download_single_chunk(
     chunk: &GogChunk,
     dest_file: &Path,
 ) -> Result<()> {
+    let chunk_hash = chunk.effective_hash();
     let mut last_err: Option<CoreError> = None;
 
     for attempt in 0..3 {
@@ -122,7 +123,7 @@ async fn download_single_chunk(
 
         let mut need_refresh = false;
         for endpoint in &snapshot {
-            let url = build_chunk_url(endpoint, &chunk.compressed_md5)?;
+            let url = build_chunk_url(endpoint, &chunk_hash)?;
             match http.get(&url).send().await {
                 Ok(resp) if resp.status().is_success() => match resp.bytes().await {
                     Ok(bytes) => {
@@ -141,10 +142,7 @@ async fn download_single_chunk(
                     {
                         need_refresh = true;
                     }
-                    last_err = Some(CoreError::Api(format!(
-                        "GOG chunk {} HTTP {st}",
-                        chunk.compressed_md5
-                    )));
+                    last_err = Some(CoreError::Api(format!("GOG chunk {chunk_hash} HTTP {st}")));
                 }
                 Err(e) => last_err = Some(CoreError::Http(e)),
             }
@@ -160,10 +158,7 @@ async fn download_single_chunk(
     }
 
     Err(last_err.unwrap_or_else(|| {
-        CoreError::Api(format!(
-            "all GOG mirrors failed for chunk {}",
-            chunk.compressed_md5
-        ))
+        CoreError::Api(format!("all GOG mirrors failed for chunk {chunk_hash}"))
     }))
 }
 
@@ -206,15 +201,19 @@ pub async fn assemble_depots_from_cache(
             let tmp_dest = dest.with_extension("gamectl_tmp");
             let mut fh = tokio::fs::File::create(&tmp_dest).await?;
             for chunk in &file.chunks {
-                let chunk_path = cache_dir.join(format!("{}.bin", chunk.compressed_md5));
+                let key = chunk.effective_hash();
+                if key.is_empty() {
+                    continue;
+                }
+                let chunk_path = cache_dir.join(format!("{key}.bin"));
                 let raw_chunk = tokio::fs::read(&chunk_path).await?;
                 if !chunk.md5.trim().is_empty() {
                     let actual = md5_hex(&raw_chunk);
                     if !actual.eq_ignore_ascii_case(chunk.md5.trim()) {
                         let _ = tokio::fs::remove_file(&tmp_dest).await;
                         return Err(CoreError::Integrity(format!(
-                            "cached GOG chunk {} MD5 mismatch during assembly of {}",
-                            chunk.compressed_md5, file.path
+                            "cached GOG chunk {key} MD5 mismatch during assembly of {}",
+                            file.path
                         )));
                     }
                 }
@@ -258,14 +257,12 @@ pub async fn download_and_install_v2(
     for depot in depots {
         for file in &depot.files {
             for chunk in &file.chunks {
-                let key = chunk.compressed_md5.trim().to_ascii_lowercase();
+                let key = chunk.effective_hash();
                 if key.is_empty() {
                     continue;
                 }
                 if seen.insert(key.clone()) {
-                    let mut normalized = chunk.clone();
-                    normalized.compressed_md5 = key.clone();
-                    needed.insert(key.clone(), normalized);
+                    needed.insert(key.clone(), chunk.clone());
                     order.push(key);
                 }
             }
@@ -280,7 +277,7 @@ pub async fn download_and_install_v2(
         let Some(chunk) = needed.remove(&key) else {
             continue;
         };
-        let chunk_file = cache_dir.join(format!("{}.bin", chunk.compressed_md5));
+        let chunk_file = cache_dir.join(format!("{key}.bin"));
         if chunk_file.is_file() {
             continue;
         }
@@ -411,12 +408,13 @@ mod tests {
     #[tokio::test]
     async fn decode_and_assemble_gog_chunks_writes_markers_and_rejects_bad_md5() {
         let p1 = b"Hello ";
-        let p2 = b"GOG Native!";
+        let p2 = b"GOG Native ";
+        let p3 = b"v2!";
         let z1 = zlib_compress(p1);
         let z2 = zlib_compress(p2);
 
         let c1 = GogChunk {
-            compressed_md5: md5_hex(&z1),
+            compressed_md5: md5_hex(&z1).to_ascii_uppercase(),
             md5: md5_hex(p1),
             compressed_size: z1.len() as u64,
             size: p1.len() as u64,
@@ -427,9 +425,17 @@ mod tests {
             compressed_size: z2.len() as u64,
             size: p2.len() as u64,
         };
+        // Uncompressed chunk carrying only md5
+        let c3 = GogChunk {
+            compressed_md5: String::new(),
+            md5: md5_hex(p3).to_ascii_uppercase(),
+            compressed_size: p3.len() as u64,
+            size: p3.len() as u64,
+        };
 
         let d1 = decode_gog_chunk(&z1, &c1.compressed_md5, &c1.md5).expect("decode c1");
         let d2 = decode_gog_chunk(&z2, &c2.compressed_md5, &c2.md5).expect("decode c2");
+        let d3 = decode_gog_chunk(p3, &c3.compressed_md5, &c3.md5).expect("decode c3 raw");
         assert!(decode_gog_chunk(b"tampered", &c1.compressed_md5, &c1.md5).is_err());
 
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -437,14 +443,15 @@ mod tests {
         let target = tmp.path().join("game");
         std::fs::create_dir_all(&cache).expect("mkdir cache");
         std::fs::create_dir_all(&target).expect("mkdir target");
-        std::fs::write(cache.join(format!("{}.bin", c1.compressed_md5)), &d1).expect("write d1");
-        std::fs::write(cache.join(format!("{}.bin", c2.compressed_md5)), &d2).expect("write d2");
+        std::fs::write(cache.join(format!("{}.bin", c1.effective_hash())), &d1).expect("write d1");
+        std::fs::write(cache.join(format!("{}.bin", c2.effective_hash())), &d2).expect("write d2");
+        std::fs::write(cache.join(format!("{}.bin", c3.effective_hash())), &d3).expect("write d3");
 
         let manifest = GogDepotManifest {
             directories: vec!["bin".to_string()],
             files: vec![GogDepotFile {
                 path: "bin/start.sh".to_string(),
-                chunks: vec![c1, c2],
+                chunks: vec![c1, c2, c3],
                 executable: true,
             }],
         };
@@ -454,7 +461,7 @@ mod tests {
         write_gog_scanner_markers(&target, "1207658924", "Witcher Test").expect("markers");
 
         let out = std::fs::read(target.join("bin/start.sh")).expect("read assembled");
-        assert_eq!(out, b"Hello GOG Native!");
+        assert_eq!(out, b"Hello GOG Native v2!");
         assert_eq!(
             std::fs::read_to_string(target.join(".gog_id"))
                 .expect(".gog_id")
