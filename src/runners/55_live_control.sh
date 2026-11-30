@@ -422,7 +422,6 @@ prepare_launch_trainer_env() {
     _live_require_anticheat_clear "$game_dir" "$force_ac" "GAMECTL_TRAINER_EXE" || return 1
     _live_ensure_save_snapshot "$game_dir" false || return 1
     GAMECTL_RESOLVED_TRAINER_CMD="$tex"
-    export GAMECTL_RESOLVED_TRAINER_CMD
 }
 
 _live_resolve_tool_bin() {

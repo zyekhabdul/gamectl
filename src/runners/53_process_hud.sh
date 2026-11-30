@@ -216,18 +216,19 @@ EOF
                 tui_modal_notice "Force Terminated" "Game '$title' (PID $game_pid) force-killed via SIGKILL." || return $?
                 ;;
             6)
-                local p_out="" p_rc=0
-                p_out=$(toggle_game_pause "$game_pid" 2>&1) || p_rc=$?
-                if [ "$p_rc" -eq 0 ]; then
-                    tui_modal_notice "Process Flow" "$p_out" || return $?
-                else
-                    tui_modal_notice "Pause/Resume Failed" "$p_out" || return $?
-                fi
+                tui_run_engine --fail-title "Pause/Resume Failed" "Toggle Pause ($title)" toggle_game_pause "$game_pid" || true
                 ;;
             7)
-                local tr_out="" tr_rc=0
-                tr_out=$(launch_game_trainer "$gdir" 2>&1) || tr_rc=$?
-                [ -n "$tr_out" ] && tui_modal_notice "Trainer Launcher" "$tr_out" || true
+                local trainers="" chosen_tr=""
+                trainers=$(list_game_trainers "$gdir")
+                if [ -z "$trainers" ]; then
+                    tui_modal_notice "Trainer Launcher" "No verified trainers found in:\n$gdir/.trainers/\n\nPlace .exe or executable trainers there, or run:\ngamectl trainer \"$gdir\" <path>" || return $?
+                else
+                    chosen_tr=$(printf '%s\n' "$trainers" | fzf --border-label="  ╢ Trainers :: $title ╟  " --border-label-pos=2 --header="Enter: Launch Trainer │ Esc: Cancel" --prompt="Trainer > " --reverse 2>/dev/null || true)
+                    if [ -n "$chosen_tr" ]; then
+                        tui_exec_interactive "Launch Trainer ($chosen_tr)" launch_game_trainer "$gdir" "$chosen_tr" || true
+                    fi
+                fi
                 ;;
             8)
                 local sm_st="[OPT]" pn_st="[OPT]" ce_st="[OPT]"
@@ -242,7 +243,7 @@ EOF
                 if [ -n "$tool_pick" ]; then
                     local chosen_tool
                     chosen_tool=$(echo "$tool_pick" | awk -F'\t' '{print $1}')
-                    tui_run_engine "Attach $chosen_tool" attach_external_tool "$game_pid" "$chosen_tool" || true
+                    tui_exec_interactive "Attach $chosen_tool" attach_external_tool "$game_pid" "$chosen_tool" || true
                 fi
                 ;;
             *)

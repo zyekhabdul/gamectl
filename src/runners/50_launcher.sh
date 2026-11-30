@@ -138,7 +138,7 @@ launch_game() {
                 trap - INT TERM EXIT
             fi
             _launch_traps_installed=0
-        fi
+        fi; GAMECTL_RESOLVED_TRAINER_CMD=""
     }
     _restore_launch_state() {
         _disarm_launch_traps
@@ -331,7 +331,7 @@ launch_game() {
             [ -n "$fn" ] && export -fn "$fn" 2>/dev/null || true
         done < <(declare -Fx | awk '{print $NF}')
         local -a final_cmd=()
-        [ -n "${GAMECTL_RESOLVED_TRAINER_CMD:-}" ] && export PROTON_REMOTE_DEBUG_CMD="$GAMECTL_RESOLVED_TRAINER_CMD"; [ ${#sandbox_cmd[@]} -gt 0 ] && final_cmd+=("${sandbox_cmd[@]}")
+        [ "$is_win" = true ] && [ -n "${GAMECTL_RESOLVED_TRAINER_CMD:-}" ] && export PROTON_REMOTE_DEBUG_CMD="$GAMECTL_RESOLVED_TRAINER_CMD"; [ ${#sandbox_cmd[@]} -gt 0 ] && final_cmd+=("${sandbox_cmd[@]}")
         final_cmd+=("$@")
         if [ "$use_scope" = true ]; then
             exec systemd-run --user --scope --quiet --unit="gamectl-${safe_title}-${BASHPID}" --description="gamectl: ${title}" "${final_cmd[@]}"

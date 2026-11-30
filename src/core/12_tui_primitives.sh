@@ -231,10 +231,11 @@ tui_run_engine() {
     return "$rc"
 }
 
-# Execute command with live interactive terminal streaming and zero raw leaks
-tui_exec_action() {
-    local action_title="$1"
-    shift
+# Shared alt-screen action runner: mode "logged" pipes via tee; "interactive" preserves full TTY
+_tui_exec_wrapped() {
+    local mode="$1"
+    local action_title="$2"
+    shift 2
     local cmd=("$@")
 
     if [ ! -t 0 ] || [ ! -t 1 ]; then
@@ -242,19 +243,25 @@ tui_exec_action() {
         return $?
     fi
 
-    local run_dir
-    run_dir="$(get_runtime_dir)"
-    local tmp_log="$run_dir/action_review_$$.log"
-    : > "$tmp_log"
+    local tmp_log=""
+    if [ "$mode" = "logged" ]; then
+        local run_dir
+        run_dir="$(get_runtime_dir)"
+        tmp_log="$run_dir/action_review_$$.log"
+        : > "$tmp_log"
+        echo "[INFO] Running: $action_title..." >> "$tmp_log"
+    fi
 
     # Clean the full alternate screen to guarantee zero ghost lines from previous menus
     printf '\033[2J\033[H'
     printf '\033[1;35m╭── ╢ gamectl :: Live Action Stream ╟────────────────────────────────────────────\033[0m\n'
     printf '\033[1;36m│ Target : %s\033[0m\n' "$action_title"
-    printf '\033[38;5;244m│ Stream : Real-time live execution (Ctrl+C to abort)\033[0m\n'
+    if [ "$mode" = "interactive" ]; then
+        printf '\033[38;5;244m│ Stream : Interactive TTY passthrough (Ctrl+C to abort)\033[0m\n'
+    else
+        printf '\033[38;5;244m│ Stream : Real-time live execution (Ctrl+C to abort)\033[0m\n'
+    fi
     printf '\033[1;35m╰───────────────────────────────────────────────────────────────────────────────\033[0m\n\n'
-
-    echo "[INFO] Running: $action_title..." >> "$tmp_log"
 
     # Shield parent shell from SIGINT termination so child process handles abort cleanly
     trap '' INT
@@ -262,8 +269,13 @@ tui_exec_action() {
     local rc=0 _had_errexit=0
     [[ $- == *e* ]] && _had_errexit=1
     set +e
-    "${cmd[@]}" 2>&1 | tee -a "$tmp_log"
-    rc="${PIPESTATUS[0]}"
+    if [ "$mode" = "interactive" ]; then
+        "${cmd[@]}"
+        rc=$?
+    else
+        "${cmd[@]}" 2>&1 | tee -a "$tmp_log"
+        rc="${PIPESTATUS[0]}"
+    fi
     [ "$_had_errexit" -eq 1 ] && set -e
 
     if [ "${GAMECTL_IN_ALT_SCREEN:-0}" -eq 1 ] && [ "${BASHPID:-$$}" = "${GAMECTL_TUI_OWNER_PID:-}" ]; then
@@ -293,9 +305,15 @@ tui_exec_action() {
     # Clean the screen completely before handing back control to caller TUI
     printf '\033[2J\033[H'
 
-    rm -f "$tmp_log" 2>/dev/null || true
+    [ -n "$tmp_log" ] && rm -f "$tmp_log" 2>/dev/null || true
     return "$rc"
 }
+
+# Execute command with live interactive terminal streaming and zero raw leaks
+tui_exec_action() { _tui_exec_wrapped "logged" "$@"; }
+
+# Execute command with direct stdin/stdout/stderr TTY passthrough (for REPL/fzf tools)
+tui_exec_interactive() { _tui_exec_wrapped "interactive" "$@"; }
 
 require_tui() {
     if [ ! -t 0 ] || [ ! -t 1 ]; then
