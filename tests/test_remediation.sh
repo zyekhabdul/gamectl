@@ -5825,11 +5825,13 @@ test_wp45_gog_public_search_and_free_games_contract() {
 
             curl() {
                 local u="${@: -1}"
-                if [[ "$u" == *"price=free"* ]] || [[ "$u" == *"price=between:0,0"* ]]; then
+                if [[ "$u" == *"discounted=eq:true"* ]]; then
+                    printf "%s" "{\"products\":[{\"id\":7777,\"title\":\"Limited Giveaway Game\",\"storeLink\":\"https://www.gog.com/en/game/limited_giveaway\",\"operatingSystems\":[\"windows\"]}]}"
+                elif [[ "$u" == *"price=free"* ]] || [[ "$u" == *"price=between:0,0"* ]]; then
                     if [ "${GOG_FREE_EVIL:-0}" = "1" ]; then
                         printf "%s" "{\"products\":[{\"id\":999,\"title\":\"Bad\tFree\",\"storeLink\":\"https://www.gog.com/en/game/bad\"}]}"
                     else
-                        printf "%s" "{\"products\":[{\"id\":1453375253,\"title\":\"Shadow Warrior Classic\",\"slug\":\"shadow_warrior_classic\",\"storeLink\":\"https://www.gog.com/en/game/shadow_warrior_classic\",\"operatingSystems\":[\"windows\",\"linux\",\"osx\"]},{\"id\":1899,\"title\":\"Legacy Promo\",\"url\":\"/en/game/legacy_promo\",\"worksOn\":{\"Windows\":true,\"Linux\":false}}]}"
+                        printf "%s" "{\"products\":[{\"id\":7777,\"title\":\"Limited Giveaway Game\",\"storeLink\":\"https://www.gog.com/en/game/limited_giveaway\",\"operatingSystems\":[\"windows\"]},{\"id\":1453375253,\"title\":\"Shadow Warrior Classic\",\"slug\":\"shadow_warrior_classic\",\"storeLink\":\"https://www.gog.com/en/game/shadow_warrior_classic\",\"operatingSystems\":[\"windows\",\"linux\",\"osx\"]},{\"id\":1899,\"title\":\"Legacy Promo\",\"url\":\"/en/game/legacy_promo\",\"worksOn\":{\"Windows\":true,\"Linux\":false}},{\"id\":2001,\"title\":\"Office Party Tech Demo\",\"storeLink\":\"https://www.gog.com/en/game/office_demo\",\"operatingSystems\":[\"windows\"],\"tags\":[{\"slug\":\"demo\"}]}]}"
                     fi
                 else
                     printf "%s" "{\"products\":[{\"id\":1207658924,\"title\":\"The Witcher 3\",\"operatingSystems\":[\"windows\",\"osx\"]}]}"
@@ -5840,17 +5842,21 @@ test_wp45_gog_public_search_and_free_games_contract() {
             s_out=$(store_gog_search "witcher")
             grep -Fxq $'\''GOG\t1207658924\tThe Witcher 3\twindows,mac\tAVAILABLE'\'' <<< "$s_out"
 
-            # 2. gog_free_games emits 4-col TSV (catalog v1 + legacy worksOn) and populates warm cache
+            # 2. gog_free_games emits 5-col GIVEAWAY/FREE TSV, excludes demos by default, and deduplicates
             f_out=$(gog_cli free)
-            grep -Fxq $'\''1453375253\tShadow Warrior Classic\twindows,linux,mac\thttps://www.gog.com/en/game/shadow_warrior_classic'\'' <<< "$f_out"
-            grep -Fxq $'\''1899\tLegacy Promo\twindows\thttps://www.gog.com/en/game/legacy_promo'\'' <<< "$f_out"
+            grep -Fxq $'\''GIVEAWAY\t7777\tLimited Giveaway Game\twindows\thttps://www.gog.com/en/game/limited_giveaway'\'' <<< "$f_out"
+            ! grep -Fq $'\''FREE\t7777\t'\'' <<< "$f_out"
+            grep -Fxq $'\''FREE\t1453375253\tShadow Warrior Classic\twindows,linux,mac\thttps://www.gog.com/en/game/shadow_warrior_classic'\'' <<< "$f_out"
+            grep -Fxq $'\''FREE\t1899\tLegacy Promo\twindows\thttps://www.gog.com/en/game/legacy_promo'\'' <<< "$f_out"
+            ! grep -Fq "Office Party Tech Demo" <<< "$f_out"
+            gog_cli free --include-demos | grep -Fq "Office Party Tech Demo"
             [ -s "$XDG_CACHE_HOME/gamectl/gog_free_games.json" ]
-            gog_cli free --json | grep -Fq "1453375253"
+            gog_cli free --json | jq -e ".giveaways.products[0].id == 7777 and .free.products[1].id == 1453375253" >/dev/null
 
             # 3. Offline reuse of cache succeeds even when network fails
             curl() { return 99; }
             f_cached=$(gog_cli free)
-            grep -Fxq "1453375253"$'\''\tShadow Warrior Classic\twindows,linux,mac\thttps://www.gog.com/en/game/shadow_warrior_classic'\'' <<< "$f_cached"
+            grep -Fxq $'\''FREE\t1453375253\tShadow Warrior Classic\twindows,linux,mac\thttps://www.gog.com/en/game/shadow_warrior_classic'\'' <<< "$f_cached"
 
             # 4. --refresh with control characters fails validation
             curl() { printf "%s" "{\"products\":[{\"id\":999,\"title\":\"Bad\tFree\",\"storeLink\":\"https://www.gog.com/en/game/bad\"}]}"; }
@@ -5858,7 +5864,149 @@ test_wp45_gog_public_search_and_free_games_contract() {
         ' _ "$REPO_ROOT" "$t_dir" || exit 1
     )
 }
-run_test "Public GOG Search & Free Games Radar Contract (WP45-4)" test_wp45_gog_public_search_and_free_games_contract
+run_test "Public GOG Search & Giveaway/Free Radar Contract (WP45-4/WP44A-1)" test_wp45_gog_public_search_and_free_games_contract
+
+# Test 54: WP44A-1 — Epic Weekly Free Games Radar (ACTIVE/UPCOMING, cache reuse & control-char rejection)
+test_wp44a_epic_free_games_radar_contract() {
+    local t_dir
+    t_dir=$(mktemp -d "${TMPDIR:-/tmp}/gamectl_wp44a_epic_free_XXXXXX")
+    mkdir -p "$t_dir/home/.cache/gamectl" "$t_dir/home/.config/gamectl"
+    (
+        trap 'rm -rf "$t_dir"' EXIT
+        export HOME="$t_dir/home" XDG_CONFIG_HOME="$t_dir/home/.config" XDG_CACHE_HOME="$t_dir/home/.cache"
+
+        bash -c '
+            set -e
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/stores/00_store_interface.sh"
+
+            curl() {
+                printf "%s" "{\"data\":{\"Catalog\":{\"searchStore\":{\"elements\":[{\"title\":\"Next Week Mystery\",\"urlSlug\":\"mystery-slug\",\"catalogNs\":{\"mappings\":[{\"pageSlug\":\"mystery-next\"}]},\"promotions\":{\"promotionalOffers\":[],\"upcomingPromotionalOffers\":[{\"promotionalOffers\":[{\"startDate\":\"2026-12-03T16:00:00.000Z\",\"endDate\":\"2026-12-10T16:00:00.000Z\",\"discountSetting\":{\"discountPercentage\":0}}]}]}},{\"title\":\"Active Freebie\",\"catalogNs\":{\"mappings\":[{\"pageSlug\":\"active-freebie-page\"}]},\"promotions\":{\"promotionalOffers\":[{\"promotionalOffers\":[{\"startDate\":\"2026-11-26T16:00:00.000Z\",\"endDate\":\"2026-12-03T16:00:00.000Z\",\"discountSetting\":{\"discountPercentage\":0}}]}],\"upcomingPromotionalOffers\":[]}},{\"title\":\"Paid Title\",\"urlSlug\":\"paid\",\"promotions\":{\"promotionalOffers\":[{\"promotionalOffers\":[{\"startDate\":\"2026-11-26T00:00:00Z\",\"endDate\":\"2026-12-03T00:00:00Z\",\"discountSetting\":{\"discountPercentage\":50}}]}],\"upcomingPromotionalOffers\":[]}}]}}}}"
+            }
+
+            e_out=$(epic_free_games)
+            [ "$(printf "%s\n" "$e_out" | wc -l)" -eq 2 ]
+            head -n 1 <<< "$e_out" | grep -Fxq $'\''ACTIVE\tActive Freebie\t2026-11-26..2026-12-03\tactive-freebie-page\thttps://store.epicgames.com/p/active-freebie-page'\''
+            tail -n 1 <<< "$e_out" | grep -Fxq $'\''UPCOMING\tNext Week Mystery\t2026-12-03..2026-12-10\tmystery-next\thttps://store.epicgames.com/p/mystery-next'\''
+            ! grep -Fq "Paid Title" <<< "$e_out"
+            [ -s "$XDG_CACHE_HOME/gamectl/epic_free_games.json" ]
+            epic_free_games --json | jq -e ".data.Catalog.searchStore.elements | length == 3" >/dev/null
+
+            # Offline warm cache reuse
+            curl() { return 99; }
+            epic_free_games | grep -Fxq $'\''ACTIVE\tActive Freebie\t2026-11-26..2026-12-03\tactive-freebie-page\thttps://store.epicgames.com/p/active-freebie-page'\''
+
+            # Control char rejection on --refresh
+            curl() { printf "%s" "{\"data\":{\"Catalog\":{\"searchStore\":{\"elements\":[{\"title\":\"Bad\\tGame\",\"urlSlug\":\"bad\",\"promotions\":{\"promotionalOffers\":[{\"promotionalOffers\":[{\"startDate\":\"2026-01-01\",\"endDate\":\"2026-01-08\",\"discountSetting\":{\"discountPercentage\":0}}]}]}}]}}}}"; }
+            epic_free_games --refresh 2>/dev/null && exit 1 || true
+        ' _ "$REPO_ROOT" "$t_dir" || exit 1
+    )
+}
+run_test "Epic Free Games Radar & Offline Cache Contract (WP44A-1)" test_wp44a_epic_free_games_radar_contract
+
+# Test 55: WP44A-1 — Epic Full Owned Library (`gamectl epic list`) without query filter
+test_wp44a_epic_list_owned_contract() {
+    local t_dir
+    t_dir=$(mktemp -d "${TMPDIR:-/tmp}/gamectl_wp44a_epic_list_XXXXXX")
+    mkdir -p "$t_dir/bin" "$t_dir/home/.config/gamectl" "$t_dir/home/Games/Hades" "$t_dir/empty_path" "$t_dir/runtime"
+    (
+        trap 'rm -rf "$t_dir"' EXIT
+        export HOME="$t_dir/home" XDG_CONFIG_HOME="$t_dir/home/.config" XDG_RUNTIME_DIR="$t_dir/runtime"
+        local cmd_tool tool_path
+        for cmd_tool in bash sh env cat mkdir rm mv grep awk sed jq dirname basename readlink realpath head tail touch tr wc cut find chmod mktemp date stat id; do
+            tool_path="$(command -v "$cmd_tool" 2>/dev/null || true)"
+            [ -n "$tool_path" ] && ln -sf "$tool_path" "$t_dir/empty_path/$cmd_tool"
+        done
+
+        cat <<'EOF' > "$t_dir/bin/gamectl-core"
+#!/usr/bin/env bash
+[ "${1:-}" = "epic" ] && [ "${2:-}" = "list" ] || exit 1
+printf '[{"app_name":"HadesApp","app_title":"Hades","asset_infos":{"Windows":{}}},{"app_name":"CelesteApp","app_title":"Celeste","asset_infos":{"Windows":{},"Linux":{}}}]\n'
+EOF
+        chmod +x "$t_dir/bin/gamectl-core"
+        printf '{"HadesApp":{"app_name":"HadesApp","title":"Hades","install_path":"%s/home/Games/Hades","executable":"Hades.exe"}}\n' "$t_dir" > "$t_dir/home/.config/gamectl/epic_installed.json"
+        touch "$t_dir/home/Games/Hades/Hades.exe" && chmod +x "$t_dir/home/Games/Hades/Hades.exe"
+
+        GAMECTL_CORE_BIN="$t_dir/bin/gamectl-core" GAMECTL_EPIC_ENGINE=core PATH="$t_dir/empty_path" bash -c '
+            set -e
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/steam/20_discovery.sh"
+            source "$1/src/stores/00_store_interface.sh"
+
+            out=$(epic_cli list)
+            grep -Fxq $'\''EPIC\tHadesApp\tHades\twindows\tINSTALLED'\'' <<< "$out"
+            grep -Fxq $'\''EPIC\tCelesteApp\tCeleste\tlinux,windows\tAVAILABLE'\'' <<< "$out"
+        ' _ "$REPO_ROOT" || exit 1
+    )
+}
+run_test "Epic Full Owned Library List Contract (WP44A-1)" test_wp44a_epic_list_owned_contract
+
+# Test 56: WP44A-3 — Store-Aware Action Palette Contextual Filtering
+test_wp44a_store_action_palette_contract() {
+    local t_dir
+    t_dir=$(mktemp -d "${TMPDIR:-/tmp}/gamectl_wp44a_palette_XXXXXX")
+    mkdir -p "$t_dir/win_game/pfx" "$t_dir/linux_game"
+    (
+        trap 'rm -rf "$t_dir"' EXIT
+        bash -c '
+            set -e
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/tui/72_store_tui.sh"
+
+            epic_out=$(build_store_action_palette "EPIC" "$2/win_game" "Hades.exe" "HadesApp")
+            grep -Fq $'\''epic-screamapi\t'\'' <<< "$epic_out"
+            grep -Fq $'\''epic-screamapi-revert\t'\'' <<< "$epic_out"
+            grep -Fq $'\''epic-sync\t'\'' <<< "$epic_out"
+            grep -Fq $'\''pfx\t'\'' <<< "$epic_out"
+            grep -Fq $'\''trainer\t'\'' <<< "$epic_out"
+            ! grep -Fq $'\''gbe-inject\t'\'' <<< "$epic_out"
+            ! grep -Fq $'\''steamstub-audit\t'\'' <<< "$epic_out"
+            ! grep -Fq $'\''protondb\t'\'' <<< "$epic_out"
+
+            gog_out=$(build_store_action_palette "GOG" "$2/linux_game" "start.sh" "142050")
+            grep -Fq $'\''gog-sync\t'\'' <<< "$gog_out"
+            grep -Fq $'\''lan-share\t'\'' <<< "$gog_out"
+            ! grep -Fq $'\''gbe-inject\t'\'' <<< "$gog_out"
+            ! grep -Fq $'\''epic-screamapi\t'\'' <<< "$gog_out"
+            ! grep -Fq $'\''pfx\t'\'' <<< "$gog_out"
+
+            steam_out=$(build_store_action_palette "STEAM" "$2/win_game" "Game.exe" "1245620")
+            grep -Fq $'\''gbe-inject\t'\'' <<< "$steam_out"
+            grep -Fq $'\''steamstub-audit\t'\'' <<< "$steam_out"
+            grep -Fq $'\''protondb\t'\'' <<< "$steam_out"
+            grep -Fq $'\''pfx\t'\'' <<< "$steam_out"
+            ! grep -Fq $'\''epic-screamapi\t'\'' <<< "$steam_out"
+
+            native_out=$(build_store_action_palette "STANDALONE" "$2/linux_game" "game.x86_64" "SoloApp")
+            grep -Fq $'\''gbe-inject\t'\'' <<< "$native_out"
+            ! grep -Fq $'\''protondb\t'\'' <<< "$native_out"
+            ! grep -Fq $'\''pfx\t'\'' <<< "$native_out"
+            ! grep -Fq $'\''prefix-saves-collect\t'\'' <<< "$native_out"
+        ' _ "$REPO_ROOT" "$t_dir" || exit 1
+    )
+}
+run_test "Store-Aware Action Palette Contextual Filtering (WP44A-3)" test_wp44a_store_action_palette_contract
+
+# Test 57: WP44A-2/44A-3 — TUI Ctrl-A Wiring, Zero --height, Zero eval & Stream Discipline
+test_wp44a_tui_wiring_and_guardrails_contract() {
+    bash -c '
+        set -e
+        grep -Fq -- "--expect=ctrl-l,ctrl-p,ctrl-a" "$1/src/tui/70_dashboard.sh"
+        grep -Fq "store_hub_interactive" "$1/src/tui/70_dashboard.sh"
+        grep -Fq -- "alt-s,ctrl-a" "$1/src/tui/70_dashboard.sh"
+        grep -Fq "open_store_action_palette" "$1/src/tui/70_dashboard.sh"
+        grep -Fq "Ctrl-A: Actions" "$1/src/tui/72_store_tui.sh"
+
+        ! grep -rn -- "--height" "$1/src/"
+        ! grep -rnE "^[[:space:]]*eval[[:space:]]" "$1/src/"
+
+        grep -Fq "tui_exec_interactive \"Wine Prefix Manager" "$1/src/tui/72_store_tui.sh"
+        grep -Fq "tui_exec_interactive \"In-Prefix Trainer" "$1/src/tui/72_store_tui.sh"
+        grep -Fq "tui_run_engine" "$1/src/tui/72_store_tui.sh"
+        "$1/scripts/check_loc_budget.sh" >/dev/null
+    ' _ "$REPO_ROOT" || exit 1
+}
+run_test "TUI Ctrl-A Wiring, Guardrails & LOC Budget (WP44A-2/44A-3)" test_wp44a_tui_wiring_and_guardrails_contract
 
 echo
 if [ "$FAILED_TESTS" -eq 0 ] && [ "$TOTAL_TESTS" -gt 0 ]; then
