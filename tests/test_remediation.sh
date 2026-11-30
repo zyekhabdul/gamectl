@@ -6008,6 +6008,86 @@ test_wp44a_tui_wiring_and_guardrails_contract() {
 }
 run_test "TUI Ctrl-A Wiring, Guardrails & LOC Budget (WP44A-2/44A-3)" test_wp44a_tui_wiring_and_guardrails_contract
 
+# Test 64: tui_exec_interactive Ctrl+C abort via caught SIGINT (no SIG_IGN inheritance)
+test_tui_exec_interactive_ctrl_c_abort_contract() {
+    python3 - "$REPO_ROOT" <<'PY' || exit 1
+import os, pty, select, subprocess, sys, time
+
+repo = sys.argv[1]
+core_bin = os.path.join(repo, "bin", "gamectl-core")
+if os.path.isfile(core_bin) and os.access(core_bin, os.X_OK):
+    target_cmd = f'"{core_bin}" epic auth'
+    prompt_marker = b"Authorization code:"
+else:
+    target_cmd = "printf 'Authorization code: '; cat"
+    prompt_marker = b"Authorization code:"
+
+script = (
+    f'source "{repo}/src/core/12_tui_primitives.sh"\n'
+    f'tui_exec_interactive "Abort Test" bash -c "{target_cmd.replace(chr(34), chr(92) + chr(34))}"\n'
+    'echo "WRAP_RC=$?"\n'
+)
+
+master, slave = pty.openpty()
+proc = subprocess.Popen(
+    ["bash", "-c", script],
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    close_fds=True,
+    start_new_session=True,
+)
+os.close(slave)
+
+out = b""
+sent_ctrl_c = False
+sent_enter = False
+deadline = time.time() + 4.0
+
+while time.time() < deadline:
+    r, _, _ = select.select([master], [], [], 0.05)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+            if not chunk:
+                break
+            out += chunk
+        except OSError:
+            break
+    if not sent_ctrl_c and prompt_marker in out:
+        time.sleep(0.05)
+        os.write(master, b"\x03")
+        sent_ctrl_c = True
+    if sent_ctrl_c and not sent_enter and b"Press Enter or Esc" in out:
+        time.sleep(0.05)
+        os.write(master, b"\n")
+        sent_enter = True
+    if proc.poll() is not None:
+        # Drain remaining bytes after child exits
+        while select.select([master], [], [], 0.05)[0]:
+            try:
+                more = os.read(master, 4096)
+                if not more:
+                    break
+                out += more
+            except OSError:
+                break
+        break
+
+os.close(master)
+text = out.decode("utf-8", "replace")
+if proc.poll() is None:
+    proc.kill()
+    print("FAIL: tui_exec_interactive hung on Ctrl+C:\n" + text, file=sys.stderr)
+    sys.exit(1)
+
+assert proc.returncode == 0, f"outer shell exit={proc.returncode}\n{text}"
+assert "[CANCELLED]" in text, f"missing [CANCELLED] banner:\n{text}"
+assert "WRAP_RC=130" in text, f"missing WRAP_RC=130:\n{text}"
+PY
+}
+run_test "Interactive TTY Passthrough Ctrl+C Abort Contract (SIGINT)" test_tui_exec_interactive_ctrl_c_abort_contract
+
 echo
 if [ "$FAILED_TESTS" -eq 0 ] && [ "$TOTAL_TESTS" -gt 0 ]; then
     echo "${C_GREEN}[ VERIFIED ] All remediation contracts passed with Exit 0 ($PASSED_TESTS/$TOTAL_TESTS).${C_RST}"
