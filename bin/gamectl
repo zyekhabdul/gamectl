@@ -142,7 +142,17 @@ Usage:
   gamectl proton-install [tag|latest] Headless GE-Proton installer
   gamectl proton-remove <tag> Safely remove an installed GE-Proton version
   gamectl pfx <dir> [action] [args...] [--dry-run]
-                      Wine prefix Swiss Army knife (winecfg/regedit/cmd/shell/kill/clean/winetricks)
+                      Wine prefix Swiss Army knife (winecfg/regedit/cmd/run/shell/kill/clean/winetricks)
+  gamectl pause <pid|dir|title> [--dry-run]
+                      Pause active game process (cgroups v2 freeze or targeted SIGSTOP)
+  gamectl resume <pid|dir|title> [--dry-run]
+                      Resume paused game process (cgroups v2 thaw or SIGCONT)
+  gamectl toggle-pause <pid|dir|title> [--dry-run]
+                      Toggle paused state of active game process
+  gamectl live <pause|resume|toggle-pause|status|attach> [args...]
+                      Live process control & optional tool bridge (scanmem/pince/ceserver)
+  gamectl trainer <dir> [trainer_path] [--force] [--dry-run]
+                      Launch verified trainer inside game prefix (.trainers/, snapshot & AC guarded)
   gamectl protondb <appid|dir>
                       Query ProtonDB community rating & launch recommendations
   gamectl make-desktop <dir> [title]
@@ -10830,7 +10840,7 @@ EOF
                 return 127
             fi
         else
-            echo "Usage: gamectl pfx <game_dir> [winecfg|regedit|cmd|shell|kill|clean|winetricks] [args...]" >&2
+            echo "Usage: gamectl pfx <game_dir> [winecfg|regedit|cmd|run|shell|kill|clean|winetricks] [args...]" >&2
             return 1
         fi
     fi
@@ -10969,6 +10979,36 @@ EOF
                 esac
             )
             ;;
+        run)
+            local target_exec="${1:-}"
+            shift || true
+            if [ -z "$target_exec" ] || [[ "$target_exec" == *[$'\n\r']* ]] || [ ! -f "$target_exec" ]; then
+                echo "[ERROR] Missing or invalid executable for 'pfx run': ${target_exec:-<empty>}" >&2
+                return 1
+            fi
+            mkdir -p "$pfx_dir"
+            prepare_windows_runner_env "$runner_bin" "$game_dir" "$appid" "auto" "0"
+            echo "[INFO] Executing $(basename "$target_exec") inside prefix: $pfx_dir (Runner: $runner_bin)..."
+            (
+                export WINEPREFIX="$GAMECTL_WIN_PFX_DIR" \
+                    GAMEID="$GAMECTL_WIN_UMU_GAMEID" \
+                    STEAM_COMPAT_APP_ID="$GAMECTL_WIN_APPID" \
+                    SteamAppId="$GAMECTL_WIN_APPID" \
+                    SteamGameId="$GAMECTL_WIN_APPID"
+                if [ "$GAMECTL_WIN_RUNNER_KIND" = "proton" ] || [ "$GAMECTL_WIN_RUNNER_KIND" = "umu" ]; then
+                    export PROTON_USE_WINED3D="$GAMECTL_WIN_PROTON_WINED3D"
+                    [ "$GAMECTL_WIN_DISABLE_PROTONFIXES" = "1" ] && export PROTONFIXES_DISABLE=1
+                fi
+                case "$GAMECTL_WIN_RUNNER_KIND" in
+                    umu) "$runner_bin" "$target_exec" "$@" ;;
+                    proton)
+                        export STEAM_COMPAT_CLIENT_INSTALL_PATH="$GAMECTL_WIN_STEAM_ROOT" \
+                            STEAM_COMPAT_DATA_PATH="$game_dir"
+                        "$runner_bin" run "$target_exec" "$@" ;;
+                    *) "$runner_bin" "$target_exec" "$@" ;;
+                esac
+            )
+            ;;
         winetricks)
             if ! command -v winetricks >/dev/null 2>&1; then
                 echo "[ERROR] 'winetricks' binary not found on host system." >&2
@@ -10981,7 +11021,7 @@ EOF
             ;;
         *)
             echo "[ERROR] Unknown prefix action: '$action'" >&2
-            echo "Supported actions: winecfg, regedit, cmd, shell, kill, clean, winetricks" >&2
+            echo "Supported actions: winecfg, regedit, cmd, run, shell, kill, clean, winetricks" >&2
             return 1
             ;;
     esac
@@ -12829,7 +12869,7 @@ launch_game() {
             [ -n "$fn" ] && export -fn "$fn" 2>/dev/null || true
         done < <(declare -Fx | awk '{print $NF}')
         local -a final_cmd=()
-        [ ${#sandbox_cmd[@]} -gt 0 ] && final_cmd+=("${sandbox_cmd[@]}")
+        [ -n "${GAMECTL_RESOLVED_TRAINER_CMD:-}" ] && export PROTON_REMOTE_DEBUG_CMD="$GAMECTL_RESOLVED_TRAINER_CMD"; [ ${#sandbox_cmd[@]} -gt 0 ] && final_cmd+=("${sandbox_cmd[@]}")
         final_cmd+=("$@")
         if [ "$use_scope" = true ]; then
             exec systemd-run --user --scope --quiet --unit="gamectl-${safe_title}-${BASHPID}" --description="gamectl: ${title}" "${final_cmd[@]}"
@@ -12876,6 +12916,7 @@ launch_game() {
         _launch_echo "[INFO] Isolated Wine Prefix: $pfx_dir"
         _launch_echo "[INFO] Log stream: $log_file"
 
+        GAMECTL_RESOLVED_TRAINER_CMD=""; [ -n "${GAMECTL_TRAINER_EXE:-}" ] && { prepare_launch_trainer_env "$gdir" || { _restore_launch_state; return 1; }; }
         case "$GAMECTL_WIN_RUNNER_KIND" in
             umu)
                 (
@@ -12963,6 +13004,7 @@ BIN=$gbin
 LOG=$log_file
 START=$(date +%s)
 SCOPE_UNIT=$unit_name
+SANDBOXED=$(( ${#sandbox_cmd[@]} > 0 ? 1 : 0 ))
 EOF
     notify_tui_listeners
 
@@ -12982,7 +13024,7 @@ EOF
             ws_bin="$(get_wineserver_bin "${runner_bin:-}" 2>/dev/null || true)"
             [ -n "$ws_bin" ] && WINEPREFIX="$pfx_dir" "$ws_bin" -w 2>/dev/null || true
         fi
-        rm -f "$info_file" 2>/dev/null || true
+        rm -f "$info_file" "${info_file%.info}.paused" 2>/dev/null || true
         record_game_exit_event "$game_pid" "$title" "$gdir" "$log_file"; notify_tui_listeners
         if [ "$is_win" = true ] && [ "${GAMECTL_ACTIVE_AUTO_LOCATE_SAVES:-0}" = "1" ] && [ -d "$gdir/pfx" ]; then
             collect_prefix_saves "$gdir" true || true
@@ -13085,7 +13127,7 @@ cli_launch() {
 # Standalone-source compatibility: load split launcher submodules when sourced directly outside bin/gamectl
 if [ -z "${GAMECTL_BUNDLED:-}" ] && [ -n "${BASH_SOURCE[0]:-}" ]; then
     _launcher_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
-    for _launcher_sub in 51_remote_sync.sh 52_inject_runtime.sh 53_process_hud.sh; do
+    for _launcher_sub in 51_remote_sync.sh 52_inject_runtime.sh 55_live_control.sh 53_process_hud.sh; do
         if [ -f "$_launcher_dir/$_launcher_sub" ]; then
             # shellcheck source=/dev/null
             source "$_launcher_dir/$_launcher_sub"
@@ -14526,6 +14568,519 @@ EOF
     log_msg "INFO" "INJECT" "GBE Fork successfully injected for $(basename "$target_dir") (Platform: $target_platform, Arch: $arch, Save: ./saves, AppID: ${appid:-None})"
 }
 
+# --- [MODULE] src/runners/55_live_control.sh ---
+# ==============================================================================
+# Live Process Control, Real Child-PID Resolver, Pause/Resume, Trainers & Tools
+# ==============================================================================
+
+# SSoT anti-cheat signature probe for trainer/memory safety hard-stop
+detect_game_anticheat() {
+    local game_dir="${1:-}"
+    [ -n "$game_dir" ] && [ -d "$game_dir" ] || return 1
+    local hits=""
+    hits=$(find "$game_dir" -maxdepth 4 \
+        \( -name "pfx" -o -name ".git" -o -name "saves" -o -name ".save_snapshots" -o -name ".trainers" \) -prune -o \
+        \( -iname "EasyAntiCheat*" -o -iname "start_protected_game.exe" -o -iname "BattlEye*" -o \
+           -iname "BEService*" -o -iname "BEDaisy*" -o -iname "EOSAntiCheat*" -o \
+           -iname "vgk.sys" -o -iname "vgc.exe" -o -iname "nProtect*" -o \
+           -iname "GameGuard*" -o -iname "Denuvo*AntiCheat*" -o -iname "denuvo-anti-cheat*" \) \
+        -print 2>/dev/null || true)
+    [ -n "$hits" ] && { printf '%s\n' "$hits"; return 0; }
+    return 1
+}
+
+# Shared Anti-Cheat hard-stop gate unless explicit --force override is set
+_live_require_anticheat_clear() {
+    local game_dir="$1" force_ac="$2" label="${3:-Action}"
+    local ac_hits=""
+    ac_hits=$(detect_game_anticheat "$game_dir" 2>/dev/null || true)
+    [ -n "$ac_hits" ] || return 0
+    if [ "$force_ac" != true ]; then
+        echo "[HARD-STOP] Anti-Cheat signature detected in $game_dir:" >&2
+        printf '  %s\n' "$ac_hits" >&2
+        echo "[INFO] $label blocked to protect your account (pass --force to override)." >&2
+        return 1
+    fi
+    echo "[WARN] Bypassing Anti-Cheat hard-stop via --force. Permanent account ban risk!" >&2
+    return 0
+}
+
+# Pre-action save snapshot gate via 14_saves.sh (abort on backup failure)
+_live_ensure_save_snapshot() {
+    local game_dir="$1" dry_run="${2:-false}"
+    if [ "$dry_run" = true ]; then
+        if [ -d "$game_dir/saves" ] || [ -L "$game_dir/saves" ]; then
+            echo "[INFO] [DRY-RUN] Would create pre-action savegame backup snapshot via backup_save."
+        fi
+        return 0
+    fi
+    if declare -F backup_save >/dev/null 2>&1; then
+        if ! backup_save "$game_dir" true; then
+            echo "[ERROR] Pre-action save snapshot backup failed. Aborting to protect saves." >&2
+            return 1
+        fi
+    fi
+    return 0
+}
+
+# Read kernel Yama ptrace_scope (supports GAMECTL_PTRACE_SCOPE_FILE override)
+read_ptrace_scope() {
+    local pfile="${GAMECTL_PTRACE_SCOPE_FILE:-/proc/sys/kernel/yama/ptrace_scope}" val=""
+    if [ -r "$pfile" ]; then
+        IFS= read -r val < "$pfile" 2>/dev/null || true
+        val="${val//[[:space:]]/}"
+        [[ "$val" =~ ^[0-9]+$ ]] && { echo "$val"; return 0; }
+    fi
+    echo "unknown"
+}
+
+_live_is_boilerplate_proc() {
+    local name="${1:-}"
+    name="${name##*/}"; name="${name##*\\}"; name="${name,,}"
+    case "$name" in
+        ""|umu-run|proton|python|python3|python3.*|pressure-vessel*|pv-adverb|bwrap|srt-bwrap|systemd-run|sh|bash|dash|\
+        wineserver|winedevice.exe|services.exe|plugplay.exe|svchost.exe|rpcss.exe|explorer.exe|tabtip.exe|conhost.exe|\
+        start.exe|wineboot.exe|steam.exe|steamwebhelper|steamwebhelper.*|crashpad_handler|unitycrashhandler*)
+            return 0 ;;
+    esac
+    return 1
+}
+
+_live_proc_comm() {
+    local pid="$1" proc_root="${2:-${GAMECTL_PROC_ROOT:-/proc}}" comm=""
+    [ -r "$proc_root/$pid/comm" ] && IFS= read -r comm < "$proc_root/$pid/comm" 2>/dev/null || true
+    printf '%s' "$comm"
+}
+
+_live_proc_cmdline() {
+    local pid="$1" proc_root="${2:-${GAMECTL_PROC_ROOT:-/proc}}"
+    [ -r "$proc_root/$pid/cmdline" ] || return 0
+    tr '\0' ' ' < "$proc_root/$pid/cmdline" 2>/dev/null || true
+}
+
+_live_info_field() {
+    local info_file="${1:-}" key="${2:-}" k v
+    [ -f "$info_file" ] || return 0
+    while IFS='=' read -r k v; do
+        [ "$k" = "$key" ] && { printf '%s\n' "$v"; return 0; }
+    done < "$info_file"
+}
+
+# Resolve real game binary PID from wrapper PID / cgroup scope / /proc tree
+resolve_game_target_pid() {
+    local wrapper_pid="${1:-}" scope_unit="${2:-}" game_bin="${3:-}"
+    [[ "$wrapper_pid" =~ ^[0-9]+$ ]] || { echo "$wrapper_pid"; return 1; }
+
+    local proc_root="${GAMECTL_PROC_ROOT:-/proc}"
+    local cg_root="${GAMECTL_CGROUP_ROOT:-/sys/fs/cgroup}"
+    local target_base=""; [ -n "$game_bin" ] && target_base="$(basename "$game_bin")"
+
+    local -A children_map=() depth_map=() seen_cand=()
+    local -a ordered_cands=()
+    local stat_file pid_str stat_line rest state ppid
+
+    for stat_file in "$proc_root"/[0-9]*/stat; do
+        [ -r "$stat_file" ] || continue
+        pid_str="${stat_file#"${proc_root}/"}"; pid_str="${pid_str%/stat}"
+        [[ "$pid_str" =~ ^[0-9]+$ ]] || continue
+        IFS= read -r stat_line < "$stat_file" 2>/dev/null || continue
+        rest="${stat_line##*) }"; state="${rest%% *}"
+        case "$state" in Z|X|x) continue ;; esac
+        rest="${rest#* }"; ppid="${rest%% *}"
+        [[ "$ppid" =~ ^[0-9]+$ ]] || continue
+        children_map["$ppid"]="${children_map[$ppid]:-}${children_map[$ppid]:+ }$pid_str"
+    done
+
+    if [ -n "$scope_unit" ]; then
+        local cg_procs="" rel_cg=""
+        if [ -r "$cg_root/${scope_unit}.scope/cgroup.procs" ]; then
+            cg_procs="$cg_root/${scope_unit}.scope/cgroup.procs"
+        elif command -v systemctl >/dev/null 2>&1; then
+            rel_cg=$(systemctl --user show -p ControlGroup --value "${scope_unit}.scope" 2>/dev/null || true)
+            [ -n "$rel_cg" ] && [ -r "${cg_root}${rel_cg}/cgroup.procs" ] && cg_procs="${cg_root}${rel_cg}/cgroup.procs"
+        fi
+        if [ -n "$cg_procs" ]; then
+            local cg_pid
+            while IFS= read -r cg_pid; do
+                [[ "$cg_pid" =~ ^[0-9]+$ ]] || continue
+                [ "$cg_pid" = "$wrapper_pid" ] && continue
+                [ -z "${seen_cand[$cg_pid]:-}" ] && { seen_cand["$cg_pid"]=1; depth_map["$cg_pid"]=1; ordered_cands+=("$cg_pid"); }
+            done < "$cg_procs"
+        fi
+    fi
+
+    local -a frontier=("$wrapper_pid") next_frontier=()
+    depth_map["$wrapper_pid"]=0
+    local depth=1 p_cur c_pid
+    while [ "$depth" -le 8 ] && [ "${#frontier[@]}" -gt 0 ]; do
+        next_frontier=()
+        for p_cur in "${frontier[@]}"; do
+            for c_pid in ${children_map[$p_cur]:-}; do
+                [ "$c_pid" != "$wrapper_pid" ] || continue
+                if [ -z "${depth_map[$c_pid]:-}" ]; then
+                    depth_map["$c_pid"]="$depth"; next_frontier+=("$c_pid")
+                    [ -z "${seen_cand[$c_pid]:-}" ] && { seen_cand["$c_pid"]=1; ordered_cands+=("$c_pid"); }
+                fi
+            done
+        done
+        frontier=("${next_frontier[@]}"); depth=$((depth + 1))
+    done
+
+    local best_exact="" best_exact_d=-1 best_exe="" best_exe_d=-1 best_other="" best_other_d=-1
+    local cand comm cmdline argv0 cand_d lower_cmd lower_base="${target_base,,}"
+    for cand in "${ordered_cands[@]}"; do
+        comm=$(_live_proc_comm "$cand" "$proc_root")
+        cmdline=$(_live_proc_cmdline "$cand" "$proc_root")
+        argv0="${cmdline%% *}"; argv0="${argv0##*/}"; argv0="${argv0##*\\}"
+        if _live_is_boilerplate_proc "$comm" && { [ -z "$argv0" ] || _live_is_boilerplate_proc "$argv0"; }; then
+            continue
+        fi
+        cand_d="${depth_map[$cand]:-1}"; lower_cmd="${cmdline,,}"
+        if [ -n "$lower_base" ] && { [ "${comm,,}" = "$lower_base" ] || [[ "$lower_cmd" == *"$lower_base"* ]]; }; then
+            [ "$cand_d" -ge "$best_exact_d" ] && { best_exact="$cand"; best_exact_d="$cand_d"; }
+        elif [[ "${comm,,}" == *.exe ]] || [[ "${argv0,,}" == *.exe ]] || [[ "$lower_cmd" == *".exe"* ]]; then
+            [ "$cand_d" -ge "$best_exe_d" ] && { best_exe="$cand"; best_exe_d="$cand_d"; }
+        elif [ "$cand_d" -ge "$best_other_d" ]; then
+            best_other="$cand"; best_other_d="$cand_d"
+        fi
+    done
+
+    if [ -n "$best_exact" ]; then echo "$best_exact"
+    elif [ -n "$best_exe" ]; then echo "$best_exe"
+    elif [ -n "$best_other" ]; then echo "$best_other"
+    else echo "$wrapper_pid"
+    fi
+}
+
+# Resolve active game row by PID, game directory, or title (\x1f: row + SANDBOXED)
+resolve_active_game_selector() {
+    local selector="${1:-}"
+    [ -n "$selector" ] || { echo "[ERROR] Missing running game selector (PID, directory, or title)." >&2; return 1; }
+    local sep=$'\x1f' canon_sel=""
+    [ -e "$selector" ] && canon_sel=$(realpath -e "$selector" 2>/dev/null || echo "$selector")
+
+    local r_pid r_title r_dir r_bin r_log r_inf r_scope r_canon sb matched
+    while IFS="$sep" read -r r_pid r_title r_dir r_bin r_log r_inf r_scope; do
+        [ -n "$r_pid" ] || continue
+        matched=false
+        if [ "$r_pid" = "$selector" ] || [ "$r_dir" = "$selector" ] || [ "$r_title" = "$selector" ] || [ "${r_title,,}" = "${selector,,}" ]; then
+            matched=true
+        elif [ -n "$canon_sel" ]; then
+            r_canon=$(realpath -e "$r_dir" 2>/dev/null || echo "$r_dir")
+            [ "$r_canon" = "$canon_sel" ] && matched=true
+        fi
+        if [ "$matched" = true ]; then
+            sb=$(_live_info_field "$r_inf" "SANDBOXED")
+            printf '%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s\n' \
+                "$r_pid" "$sep" "$r_title" "$sep" "$r_dir" "$sep" "$r_bin" "$sep" \
+                "$r_log" "$sep" "$r_inf" "$sep" "$r_scope" "$sep" "${sb:-0}"
+            return 0
+        fi
+    done < <(list_active_games)
+    echo "[ERROR] No running game matched selector: $selector" >&2
+    return 1
+}
+
+_live_pause_marker() { printf '%s/active_games/%s.paused\n' "$(get_runtime_dir)" "${1:-}"; }
+
+# Return 0 if target game is paused (marker, cgroup.freeze=1, or /proc state T/t)
+is_game_paused() {
+    local wrapper_pid="${1:-}" scope_unit="${2:-}" target_pid="${3:-}"
+    [ -f "$(_live_pause_marker "$wrapper_pid")" ] && return 0
+
+    local cg_root="${GAMECTL_CGROUP_ROOT:-/sys/fs/cgroup}" frz=""
+    if [ -n "$scope_unit" ] && [ -r "$cg_root/${scope_unit}.scope/cgroup.freeze" ]; then
+        IFS= read -r frz < "$cg_root/${scope_unit}.scope/cgroup.freeze" 2>/dev/null || true
+        [ "${frz//[[:space:]]/}" = "1" ] && return 0
+    fi
+
+    local check_pid="${target_pid:-$wrapper_pid}" proc_root="${GAMECTL_PROC_ROOT:-/proc}" stat_line="" state=""
+    if [ -r "$proc_root/$check_pid/stat" ]; then
+        IFS= read -r stat_line < "$proc_root/$check_pid/stat" 2>/dev/null || return 1
+        stat_line="${stat_line##*) }"; state="${stat_line%% *}"
+        case "$state" in T|t) return 0 ;; esac
+    fi
+    return 1
+}
+
+_live_resume_raw() {
+    local wrapper_pid="$1" scope_unit="${2:-}" target_pid="${3:-}"
+    [ -n "$scope_unit" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user thaw "${scope_unit}.scope" 2>/dev/null || true
+    [[ "$target_pid" =~ ^[0-9]+$ ]] && kill -CONT "$target_pid" 2>/dev/null || true
+    [[ "$wrapper_pid" =~ ^[0-9]+$ ]] && [ "$wrapper_pid" != "$target_pid" ] && kill -CONT "$wrapper_pid" 2>/dev/null || true
+    rm -f "$(_live_pause_marker "$wrapper_pid")" 2>/dev/null || true
+    notify_tui_listeners
+}
+
+_live_parse_sel_flags() {
+    local usage="$1"; shift
+    _LIVE_SEL="" _LIVE_DRY=false
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --dry-run|-n) _LIVE_DRY=true ;;
+            --help|-h) echo "$usage"; return 2 ;;
+            -*) echo "[ERROR] Unknown option: $arg" >&2; return 1 ;;
+            *) [ -z "$_LIVE_SEL" ] && _LIVE_SEL="$arg" ;;
+        esac
+    done
+}
+
+pause_game_process() {
+    local _LIVE_SEL="" _LIVE_DRY=false rc=0
+    _live_parse_sel_flags "Usage: gamectl pause <pid|game_dir|title> [--dry-run]" "$@" || rc=$?
+    [ "$rc" -eq 2 ] && return 0; [ "$rc" -ne 0 ] && return "$rc"
+
+    local row sep=$'\x1f' r_pid r_title r_dir r_bin r_log r_inf r_scope r_sb target_pid target_comm
+    row=$(resolve_active_game_selector "$_LIVE_SEL") || return 1
+    IFS="$sep" read -r r_pid r_title r_dir r_bin r_log r_inf r_scope r_sb <<< "$row"
+    target_pid=$(resolve_game_target_pid "$r_pid" "$r_scope" "$r_bin")
+    target_comm=$(_live_proc_comm "$target_pid")
+
+    if [ -z "$r_scope" ] && [ "${target_comm,,}" = "wineserver" ]; then
+        echo "[ERROR] Refusing to SIGSTOP wineserver directly (PID $target_pid)." >&2
+        return 1
+    fi
+    if [ "$_LIVE_DRY" = true ]; then
+        echo "[INFO] [DRY-RUN] Would pause '$r_title' (Target PID: $target_pid, Scope: ${r_scope:-none})."
+        return 0
+    fi
+
+    local paused_via="sigstop"
+    if [ -n "$r_scope" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user freeze "${r_scope}.scope" 2>/dev/null; then
+        paused_via="cgroup-freeze"
+    else
+        kill -STOP "$target_pid" 2>/dev/null || { echo "[ERROR] Failed to send SIGSTOP to PID $target_pid." >&2; return 1; }
+    fi
+    printf '%s\n' "$target_pid" > "$(_live_pause_marker "$r_pid")" 2>/dev/null || true
+    notify_tui_listeners
+    log_msg "INFO" "LIVE" "Paused '$r_title' (target PID: $target_pid, method: $paused_via)"
+    echo "[VERIFIED] Paused '$r_title' (Target PID: $target_pid, Method: $paused_via)."
+}
+
+resume_game_process() {
+    local _LIVE_SEL="" _LIVE_DRY=false rc=0
+    _live_parse_sel_flags "Usage: gamectl resume <pid|game_dir|title> [--dry-run]" "$@" || rc=$?
+    [ "$rc" -eq 2 ] && return 0; [ "$rc" -ne 0 ] && return "$rc"
+
+    local row sep=$'\x1f' r_pid r_title r_dir r_bin r_log r_inf r_scope r_sb target_pid
+    row=$(resolve_active_game_selector "$_LIVE_SEL") || return 1
+    IFS="$sep" read -r r_pid r_title r_dir r_bin r_log r_inf r_scope r_sb <<< "$row"
+    target_pid=$(resolve_game_target_pid "$r_pid" "$r_scope" "$r_bin")
+
+    if [ "$_LIVE_DRY" = true ]; then
+        echo "[INFO] [DRY-RUN] Would resume '$r_title' (Target PID: $target_pid, Scope: ${r_scope:-none})."
+        return 0
+    fi
+    _live_resume_raw "$r_pid" "$r_scope" "$target_pid"
+    log_msg "INFO" "LIVE" "Resumed '$r_title' (target PID: $target_pid)"
+    echo "[VERIFIED] Resumed '$r_title' (Target PID: $target_pid)."
+}
+
+toggle_game_pause() {
+    local _LIVE_SEL="" _LIVE_DRY=false rc=0
+    _live_parse_sel_flags "Usage: gamectl toggle-pause <pid|game_dir|title> [--dry-run]" "$@" || rc=$?
+    [ "$rc" -eq 2 ] && return 0; [ "$rc" -ne 0 ] && return "$rc"
+
+    local row sep=$'\x1f' r_pid r_title r_dir r_bin r_log r_inf r_scope r_sb target_pid
+    row=$(resolve_active_game_selector "$_LIVE_SEL") || return 1
+    IFS="$sep" read -r r_pid r_title r_dir r_bin r_log r_inf r_scope r_sb <<< "$row"
+    target_pid=$(resolve_game_target_pid "$r_pid" "$r_scope" "$r_bin")
+
+    local -a pass_args=("$r_pid"); [ "$_LIVE_DRY" = true ] && pass_args+=("--dry-run")
+    if is_game_paused "$r_pid" "$r_scope" "$target_pid"; then
+        resume_game_process "${pass_args[@]}"
+    else
+        pause_game_process "${pass_args[@]}"
+    fi
+}
+
+# List verified trainer executables inside <game_dir>/.trainers (traversal-safe)
+list_game_trainers() {
+    local game_dir="${1:-}" canon_game canon_item f
+    [ -n "$game_dir" ] && [ -d "$game_dir/.trainers" ] || return 0
+    canon_game=$(realpath -e "$game_dir" 2>/dev/null) || return 0
+    while IFS= read -r f; do
+        [ -n "$f" ] && validate_tui_fields "$f" || continue
+        canon_item=$(realpath -e "$f" 2>/dev/null || true)
+        [ -n "$canon_item" ] && [ -f "$canon_item" ] || continue
+        case "$canon_item" in "$canon_game"/*) ;; *) continue ;; esac
+        case "${f,,}" in *.exe) ;; *) [ -x "$f" ] || continue ;; esac
+        printf '%s\n' "${f#"$game_dir/.trainers/"}"
+    done < <(find "$game_dir/.trainers" -maxdepth 2 \( -type f -o -type l \) 2>/dev/null | sort)
+}
+
+_live_warn_sandbox_if_active() {
+    local active_row="" sep=$'\x1f' _p _t _d _b _l r_inf _s sb
+    active_row=$(find_active_game_for_dir "$1" 2>/dev/null || true)
+    [ -n "$active_row" ] || return 0
+    IFS="$sep" read -r _p _t _d _b _l r_inf _s <<< "$active_row"
+    sb=$(_live_info_field "$r_inf" "SANDBOXED")
+    if [ "${sb:-0}" = "1" ]; then
+        echo "[WARN] Active game is running inside --sandbox (bwrap --unshare-pid/--unshare-user)." >&2
+        echo "       Host tools cannot inspect /proc/<pid>/mem across namespaces; relaunch with --scope --no-sandbox." >&2
+    fi
+}
+
+launch_game_trainer() {
+    local game_dir="" trainer_path="" force_ac=false dry_run=false
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --force|-f) force_ac=true; shift ;;
+            --dry-run|-n) dry_run=true; shift ;;
+            --help|-h) echo "Usage: gamectl trainer <game_dir> [trainer_path] [--force] [--dry-run]"; return 0 ;;
+            -*) echo "[ERROR] Unknown option: $1" >&2; return 1 ;;
+            *)
+                if [ -z "$game_dir" ]; then game_dir="$1"
+                elif [ -z "$trainer_path" ]; then trainer_path="$1"
+                else echo "[ERROR] Unexpected argument: $1" >&2; return 1; fi
+                shift ;;
+        esac
+    done
+
+    if [ -z "$game_dir" ] || [[ "$game_dir" == *[$'\n\r']* ]] || [ ! -d "$game_dir" ]; then
+        echo "[ERROR] Invalid or missing game directory: ${game_dir:-<empty>}" >&2; return 1
+    fi
+    [[ "$trainer_path" == *[$'\n\r']* ]] && { echo "[ERROR] Trainer path contains control chars." >&2; return 1; }
+
+    _live_require_anticheat_clear "$game_dir" "$force_ac" "Trainer launch" || return 1
+    _live_warn_sandbox_if_active "$game_dir"
+
+    if [ -z "$trainer_path" ]; then
+        local trainers=""
+        trainers=$(list_game_trainers "$game_dir")
+        [ -n "$trainers" ] || { echo "[INFO] No trainers found in $game_dir/.trainers/." >&2; return 1; }
+        if [ -t 0 ] && [ -t 1 ] && command -v fzf >/dev/null 2>&1; then
+            local sel=""
+            sel=$(printf '%s\n' "$trainers" | fzf --border-label="  ╢ Trainers :: $(basename "$game_dir") ╟  " --border-label-pos=2 --header="Enter: Launch Trainer │ Esc: Cancel" --prompt="Trainer > " --reverse 2>/dev/null || true)
+            [ -n "$sel" ] || return 0
+            trainer_path="$game_dir/.trainers/$sel"
+        else
+            trainer_path="$game_dir/.trainers/$(printf '%s\n' "$trainers" | head -n 1)"
+        fi
+    elif [ ! -f "$trainer_path" ] && [ -f "$game_dir/.trainers/$trainer_path" ]; then
+        trainer_path="$game_dir/.trainers/$trainer_path"
+    fi
+    [ -f "$trainer_path" ] || { echo "[ERROR] Trainer executable not found: $trainer_path" >&2; return 1; }
+
+    _live_ensure_save_snapshot "$game_dir" "$dry_run" || return 1
+
+    local is_win_trainer=false
+    case "${trainer_path,,}" in *.exe) is_win_trainer=true ;; esac
+    if [ "$is_win_trainer" = false ] && file -b "$trainer_path" 2>/dev/null | grep -qi -E "PE32|MS Windows"; then
+        is_win_trainer=true
+    fi
+    if [ "$dry_run" = true ]; then
+        echo "[INFO] [DRY-RUN] Would run $([ "$is_win_trainer" = true ] && echo 'Windows in-prefix' || echo 'native') trainer: $trainer_path"
+        return 0
+    fi
+    if [ "$is_win_trainer" = true ]; then
+        manage_prefix "$game_dir" run "$trainer_path"
+    else
+        [ -x "$trainer_path" ] || { echo "[ERROR] Native trainer is not executable: $trainer_path" >&2; return 1; }
+        ( cd "$game_dir" && "$trainer_path" )
+    fi
+}
+
+# Launch-time Proton hook for GAMECTL_TRAINER_EXE -> PROTON_REMOTE_DEBUG_CMD
+prepare_launch_trainer_env() {
+    local game_dir="${1:-}" tex="${GAMECTL_TRAINER_EXE:-}" force_ac=false
+    [ -n "$tex" ] || return 0
+    if [[ "$tex" == *[$'\n\r']* ]] || [ ! -f "$tex" ]; then
+        echo "[ERROR] GAMECTL_TRAINER_EXE not found or invalid: $tex" >&2; return 1
+    fi
+    [ "${GAMECTL_TRAINER_FORCE:-0}" = "1" ] && force_ac=true
+    _live_require_anticheat_clear "$game_dir" "$force_ac" "GAMECTL_TRAINER_EXE" || return 1
+    _live_ensure_save_snapshot "$game_dir" false || return 1
+    GAMECTL_RESOLVED_TRAINER_CMD="$tex"
+    export GAMECTL_RESOLVED_TRAINER_CMD
+}
+
+_live_resolve_tool_bin() {
+    case "${1,,}" in
+        scanmem) command -v scanmem 2>/dev/null || return 1 ;;
+        pince) command -v PINCE 2>/dev/null || command -v pince 2>/dev/null || return 1 ;;
+        ceserver) command -v ceserver 2>/dev/null || return 1 ;;
+        *) return 2 ;;
+    esac
+}
+
+attach_external_tool() {
+    local selector="" tool_name="" force_ac=false dry_run=false
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --force|-f) force_ac=true; shift ;;
+            --dry-run|-n) dry_run=true; shift ;;
+            --help|-h) echo "Usage: gamectl live attach <pid|game_dir|title> <scanmem|pince|ceserver> [--force] [--dry-run]"; return 0 ;;
+            -*) echo "[ERROR] Unknown option: $1" >&2; return 1 ;;
+            *)
+                if [ -z "$selector" ]; then selector="$1"
+                elif [ -z "$tool_name" ]; then tool_name="$1"
+                else echo "[ERROR] Unexpected argument: $1" >&2; return 1; fi
+                shift ;;
+        esac
+    done
+
+    case "${tool_name,,}" in
+        scanmem|pince|ceserver) ;;
+        *) echo "[ERROR] Supported external tools: scanmem, pince, ceserver (got: ${tool_name:-<empty>})." >&2; return 1 ;;
+    esac
+
+    local row sep=$'\x1f' r_pid r_title r_dir r_bin r_log r_inf r_scope r_sb tool_bin=""
+    row=$(resolve_active_game_selector "$selector") || return 1
+    IFS="$sep" read -r r_pid r_title r_dir r_bin r_log r_inf r_scope r_sb <<< "$row"
+
+    if ! tool_bin=$(_live_resolve_tool_bin "$tool_name"); then
+        echo "[OPT] External tool '$tool_name' is optional and not installed in PATH." >&2
+        return 127
+    fi
+    _live_require_anticheat_clear "$r_dir" "$force_ac" "Memory tool attach" || return 1
+    if [ "${r_sb:-0}" = "1" ]; then
+        echo "[WARN] Target game is inside --sandbox; host /proc/<pid>/mem attach may fail (use --scope --no-sandbox)." >&2
+    fi
+    local pscope; pscope="$(read_ptrace_scope)"
+    if [[ "$pscope" =~ ^[0-9]+$ ]] && [ "$pscope" -ge 1 ]; then
+        echo "[WARN] Yama ptrace_scope=$pscope may block non-ancestor ptrace attach; prefer parent HUD launch." >&2
+    fi
+
+    _live_ensure_save_snapshot "$r_dir" "$dry_run" || return 1
+    local target_pid
+    target_pid=$(resolve_game_target_pid "$r_pid" "$r_scope" "$r_bin")
+
+    if [ "$dry_run" = true ]; then
+        echo "[INFO] [DRY-RUN] Would attach $tool_bin to target PID $target_pid ($r_title)"
+        return 0
+    fi
+    log_msg "INFO" "LIVE" "Attaching $tool_name ($tool_bin) to '$r_title' (target PID: $target_pid)"
+    case "${tool_name,,}" in
+        scanmem) "$tool_bin" -p "$target_pid" ;;
+        pince|ceserver) echo "[INFO] Target PID for $tool_name ($r_title): $target_pid"; "$tool_bin" ;;
+    esac
+}
+
+live_cli() {
+    local sub="${1:-status}"; shift || true
+    case "$sub" in
+        pause) pause_game_process "$@" ;;
+        resume) resume_game_process "$@" ;;
+        toggle-pause|toggle) toggle_game_pause "$@" ;;
+        attach) attach_external_tool "$@" ;;
+        status)
+            local sep=$'\x1f' r_pid r_title r_dir r_bin r_log r_inf r_scope target_pid state sb count=0
+            while IFS="$sep" read -r r_pid r_title r_dir r_bin r_log r_inf r_scope; do
+                [ -n "$r_pid" ] || continue; count=$((count + 1))
+                target_pid=$(resolve_game_target_pid "$r_pid" "$r_scope" "$r_bin")
+                state="RUNNING"; is_game_paused "$r_pid" "$r_scope" "$target_pid" && state="PAUSED"
+                sb=$(_live_info_field "$r_inf" "SANDBOXED")
+                printf '%s\t%s\twrapper=%s\ttarget=%s\tsandbox=%s\t%s\n' "$r_title" "$state" "$r_pid" "$target_pid" "${sb:-0}" "$r_dir"
+            done < <(list_active_games)
+            [ "$count" -eq 0 ] && echo "No active games running."
+            return 0 ;;
+        help|--help|-h) echo "Usage: gamectl live <pause|resume|toggle-pause|status|attach> [args...]"; return 0 ;;
+        *) echo "[ERROR] Unknown live subcommand: $sub" >&2; return 1 ;;
+    esac
+}
+
 # --- [MODULE] src/runners/53_process_hud.sh ---
 # ==============================================================================
 # Running Process Controller HUD & Log Context Preview (Split from 50_launcher.sh)
@@ -14583,12 +15138,30 @@ game_controller_hud() {
     while true; do
         local is_alive=0
         is_pid_running "$game_pid" && is_alive=1
+        local s_unit="" is_sandboxed="0" target_pid="$game_pid" is_paused=0
+        [ -f "$info_file" ] && s_unit=$(grep -E '^SCOPE_UNIT=' "$info_file" 2>/dev/null | cut -d'=' -f2- || true)
+        [ -f "$info_file" ] && is_sandboxed=$(grep -E '^SANDBOXED=' "$info_file" 2>/dev/null | cut -d'=' -f2- || true)
+        [ -z "$is_sandboxed" ] && is_sandboxed="0"
+        if [ "$is_alive" -eq 1 ] && declare -F resolve_game_target_pid >/dev/null 2>&1; then
+            target_pid=$(resolve_game_target_pid "$game_pid" "$s_unit" "$gbin")
+            is_game_paused "$game_pid" "$s_unit" "$target_pid" && is_paused=1
+        fi
 
         local status_badge="[TERMINATED / EXITED]"
         local status_color="\033[38;5;111m"
-        if [ "$is_alive" -eq 1 ]; then
+        if [ "$is_alive" -eq 1 ] && [ "$is_paused" -eq 1 ]; then
+            status_badge="[PAUSED]"
+            status_color="\033[38;5;214m"
+        elif [ "$is_alive" -eq 1 ]; then
             status_badge="[RUNNING]"
             status_color="\033[38;5;120m"
+        fi
+
+        local pause_label="Pause Game (SIGSTOP/Freeze)"
+        local pause_desc="Send SIGSTOP / cgroup freeze to target PID $target_pid"
+        if [ "$is_paused" -eq 1 ]; then
+            pause_label="Resume Game (SIGCONT/Thaw)"
+            pause_desc="Send SIGCONT / cgroup thaw to target PID $target_pid"
         fi
 
         local hud_palette
@@ -14599,6 +15172,9 @@ game_controller_hud() {
 3	Live Game Log Stream	View recent process output & runtime traces
 4	Stop Game (SIGTERM)	Send graceful shutdown signal to process
 5	Force Kill Game (SIGKILL)	Emergency teardown & terminate wineserver
+6	$pause_label	$pause_desc
+7	Launch Trainer (.trainers/ / In-Prefix)	Run verified trainer inside game prefix (snapshot + AC guarded)
+8	Attach External Tool (scanmem / PINCE / ceserver)	Attach optional memory tool to target PID $target_pid
 EOF
 )
         else
@@ -14615,6 +15191,8 @@ EOF
 
         export GAMECTL_HUD_TITLE="$title"
         export GAMECTL_HUD_PID="$game_pid"
+        export GAMECTL_HUD_TARGET_PID="$target_pid"
+        export GAMECTL_HUD_SANDBOX="$is_sandboxed"
         export GAMECTL_HUD_RUN_TYPE="$run_type"
         export GAMECTL_HUD_COLOR="$status_color"
         export GAMECTL_HUD_BADGE="$status_badge"
@@ -14622,7 +15200,7 @@ EOF
         export GAMECTL_HUD_HINT="$log_hint"
 
         local preview_cmd
-        preview_cmd='printf "\033[38;5;60m╭─ PROCESS STATUS ────────────────────────────────────╮\033[0m\n  Target Game : \033[1m%s\033[0m\n  Process PID : \033[1m%s\033[0m (%s)\n  Status      : %b%s\033[0m\n  Log File    : %s\n\033[38;5;60m╰─────────────────────────────────────────────────────╯\033[0m\n" "$GAMECTL_HUD_TITLE" "$GAMECTL_HUD_PID" "$GAMECTL_HUD_RUN_TYPE" "$GAMECTL_HUD_COLOR" "$GAMECTL_HUD_BADGE" "$GAMECTL_HUD_LOG"; if [ -n "$GAMECTL_HUD_HINT" ]; then printf "  \033[38;5;214m[HINT]\033[0m %s\n" "$GAMECTL_HUD_HINT"; fi; printf "\033[38;5;60m╭─ RECENT LOG TAIL (Last 15 lines) ──────────────────╮\033[0m\n"; if [ -n "$GAMECTL_HUD_LOG" ] && [ -f "$GAMECTL_HUD_LOG" ]; then tail -n 15 "$GAMECTL_HUD_LOG" 2>/dev/null; else echo "  (No logs recorded)"; fi'
+        preview_cmd='printf "\033[38;5;60m╭─ PROCESS STATUS ────────────────────────────────────╮\033[0m\n  Target Game : \033[1m%s\033[0m\n  Wrapper PID : \033[1m%s\033[0m (%s)\n  Target PID  : \033[1m%s\033[0m  Sandbox: %s\n  Status      : %b%s\033[0m\n  Log File    : %s\n\033[38;5;60m╰─────────────────────────────────────────────────────╯\033[0m\n" "$GAMECTL_HUD_TITLE" "$GAMECTL_HUD_PID" "$GAMECTL_HUD_RUN_TYPE" "$GAMECTL_HUD_TARGET_PID" "$GAMECTL_HUD_SANDBOX" "$GAMECTL_HUD_COLOR" "$GAMECTL_HUD_BADGE" "$GAMECTL_HUD_LOG"; if [ -n "$GAMECTL_HUD_HINT" ]; then printf "  \033[38;5;214m[HINT]\033[0m %s\n" "$GAMECTL_HUD_HINT"; fi; printf "\033[38;5;60m╭─ RECENT LOG TAIL (Last 15 lines) ──────────────────╮\033[0m\n"; if [ -n "$GAMECTL_HUD_LOG" ] && [ -f "$GAMECTL_HUD_LOG" ]; then tail -n 15 "$GAMECTL_HUD_LOG" 2>/dev/null; else echo "  (No logs recorded)"; fi'
 
         local hud_sel fzf_rc=0
         hud_sel=$(echo "$hud_palette" | fzf \
@@ -14680,8 +15258,7 @@ EOF
                 fi
                 ;;
             4)
-                local s_unit=""
-                [ -f "$info_file" ] && s_unit=$(grep -E '^SCOPE_UNIT=' "$info_file" 2>/dev/null | cut -d'=' -f2- || true)
+                declare -F _live_resume_raw >/dev/null 2>&1 && _live_resume_raw "$game_pid" "$s_unit" "$target_pid"
                 log_msg "INFO" "LAUNCH" "Sending SIGTERM to process PID $game_pid ($title)..."
                 if [ -n "$s_unit" ]; then
                     systemctl --user stop --no-block "$s_unit.scope" 2>/dev/null || true
@@ -14698,7 +15275,7 @@ EOF
                     [ -n "$ws_bin" ] && WINEPREFIX="$gdir/pfx" "$ws_bin" -w 2>/dev/null || true # wineserver -w
                 fi
                 if ! is_pid_running "$game_pid"; then
-                    rm -f "$info_file" 2>/dev/null || true; record_game_exit_event "$game_pid" "$title" "$gdir" "$log_file"; notify_tui_listeners
+                    rm -f "$info_file" "${info_file%.info}.paused" 2>/dev/null || true; record_game_exit_event "$game_pid" "$title" "$gdir" "$log_file"; notify_tui_listeners
                     log_msg "INFO" "LAUNCH" "Game '$title' (PID $game_pid) terminated gracefully"
                     tui_modal_notice "Game Stopped" "Game '$title' (PID $game_pid) terminated gracefully." || return $?
                 else
@@ -14706,8 +15283,7 @@ EOF
                 fi
                 ;;
             5)
-                local s_unit=""
-                [ -f "$info_file" ] && s_unit=$(grep -E '^SCOPE_UNIT=' "$info_file" 2>/dev/null | cut -d'=' -f2- || true)
+                declare -F _live_resume_raw >/dev/null 2>&1 && _live_resume_raw "$game_pid" "$s_unit" "$target_pid"
                 log_msg "WARN" "LAUNCH" "Sending SIGKILL to process PID $game_pid ($title)..."
                 if [ -n "$s_unit" ]; then
                     systemctl --user kill -s SIGKILL "$s_unit.scope" 2>/dev/null || true
@@ -14719,9 +15295,39 @@ EOF
                     ws_bin="$(get_wineserver_bin "$(find_runner "$gdir" 2>/dev/null || true)" 2>/dev/null || true)"
                     [ -n "$ws_bin" ] && WINEPREFIX="$gdir/pfx" "$ws_bin" -k 2>/dev/null || true # wineserver -k
                 fi
-                rm -f "$info_file" 2>/dev/null || true; record_game_exit_event "$game_pid" "$title" "$gdir" "$log_file"; notify_tui_listeners
+                rm -f "$info_file" "${info_file%.info}.paused" 2>/dev/null || true; record_game_exit_event "$game_pid" "$title" "$gdir" "$log_file"; notify_tui_listeners
                 log_msg "WARN" "LAUNCH" "Game '$title' (PID $game_pid) force-killed"
                 tui_modal_notice "Force Terminated" "Game '$title' (PID $game_pid) force-killed via SIGKILL." || return $?
+                ;;
+            6)
+                local p_out="" p_rc=0
+                p_out=$(toggle_game_pause "$game_pid" 2>&1) || p_rc=$?
+                if [ "$p_rc" -eq 0 ]; then
+                    tui_modal_notice "Process Flow" "$p_out" || return $?
+                else
+                    tui_modal_notice "Pause/Resume Failed" "$p_out" || return $?
+                fi
+                ;;
+            7)
+                local tr_out="" tr_rc=0
+                tr_out=$(launch_game_trainer "$gdir" 2>&1) || tr_rc=$?
+                [ -n "$tr_out" ] && tui_modal_notice "Trainer Launcher" "$tr_out" || true
+                ;;
+            8)
+                local sm_st="[OPT]" pn_st="[OPT]" ce_st="[OPT]"
+                command -v scanmem >/dev/null 2>&1 && sm_st="[READY]"
+                { command -v PINCE >/dev/null 2>&1 || command -v pince >/dev/null 2>&1; } && pn_st="[READY]"
+                command -v ceserver >/dev/null 2>&1 && ce_st="[READY]"
+                local tool_pick=""
+                tool_pick=$(printf 'scanmem\t%s\tTerminal memory scanner (scanmem -p %s)\npince\t%s\tGUI reverse-engineering trainer/debugger (PINCE)\nceserver\t%s\tCheat Engine Linux remote server (ceserver)\n' \
+                    "$sm_st" "$target_pid" "$pn_st" "$ce_st" | \
+                    fzf --delimiter=$'\t' --with-nth=1,2,3 --border-label="  ╢ External Tool Bridge :: $title ╟  " --border-label-pos=2 \
+                        --header="Enter: Attach │ Esc: Cancel" --prompt="Tool > " --reverse 2>/dev/null || true)
+                if [ -n "$tool_pick" ]; then
+                    local chosen_tool
+                    chosen_tool=$(echo "$tool_pick" | awk -F'\t' '{print $1}')
+                    tui_run_engine "Attach $chosen_tool" attach_external_tool "$game_pid" "$chosen_tool" || true
+                fi
                 ;;
             *)
                 return 0
@@ -14981,6 +15587,36 @@ doctor_audit() {
     else
         echo "    • $(printf '%-18s' "cgroups v2 Scope") : ${UI_AMBER}[WARN]${UI_RST} systemd-run user scope unsupported or inactive"
         warn_cnt=$((warn_cnt + 1))
+    fi
+
+    local ptrace_val="unknown"
+    declare -F read_ptrace_scope >/dev/null 2>&1 && ptrace_val="$(read_ptrace_scope)"
+    case "$ptrace_val" in
+        0)
+            echo "    • $(printf '%-18s' "Yama ptrace_scope") : ${UI_GREEN}[READY]${UI_RST} ${UI_DIM}(ptrace_scope=0; unrestricted user ptrace)${UI_RST}"
+            pass_cnt=$((pass_cnt + 1))
+            ;;
+        1)
+            echo "    • $(printf '%-18s' "Yama ptrace_scope") : ${UI_DIM}[INFO]${UI_RST} ${UI_DIM}ptrace_scope=1 (parent/child attach supported via gamectl HUD)${UI_RST}"
+            ;;
+        2|3)
+            echo "    • $(printf '%-18s' "Yama ptrace_scope") : ${UI_AMBER}[WARN]${UI_RST} ptrace_scope=$ptrace_val restricts user-level process attach"
+            warn_cnt=$((warn_cnt + 1))
+            ;;
+        *)
+            echo "    • $(printf '%-18s' "Yama ptrace_scope") : ${UI_DIM}[INFO]${UI_RST} ${UI_DIM}Yama ptrace_scope unavailable (non-Yama kernel)${UI_RST}"
+            ;;
+    esac
+
+    local live_found=""
+    command -v scanmem >/dev/null 2>&1 && live_found="scanmem"
+    { command -v PINCE >/dev/null 2>&1 || command -v pince >/dev/null 2>&1; } && live_found="${live_found:+${live_found}, }PINCE"
+    command -v ceserver >/dev/null 2>&1 && live_found="${live_found:+${live_found}, }ceserver"
+    if [ -n "$live_found" ]; then
+        echo "    • $(printf '%-18s' "Live Tools") : ${UI_GREEN}[READY]${UI_RST} ${UI_DIM}($live_found)${UI_RST}"
+        pass_cnt=$((pass_cnt + 1))
+    else
+        echo "    • $(printf '%-18s' "Live Tools") : ${UI_DIM}[OPT]${UI_RST} Optional (Install scanmem, PINCE, or ceserver for live attach bridge)"
     fi
 
     # Hardware GPU & Mesa Driver Health
@@ -17585,9 +18221,24 @@ case "${1:-}" in
         if [ -n "${2:-}" ]; then
             manage_prefix "$2" "${3:-}" "${@:4}"
         else
-            echo "Usage: gamectl pfx <game_dir> [winecfg|regedit|cmd|shell|kill|clean|winetricks] [args...]"
+            echo "Usage: gamectl pfx <game_dir> [winecfg|regedit|cmd|run|shell|kill|clean|winetricks] [args...]"
             exit 1
         fi
+        ;;
+    pause)
+        pause_game_process "${@:2}"
+        ;;
+    resume)
+        resume_game_process "${@:2}"
+        ;;
+    toggle-pause)
+        toggle_game_pause "${@:2}"
+        ;;
+    live)
+        live_cli "${@:2}"
+        ;;
+    trainer)
+        launch_game_trainer "${@:2}"
         ;;
     protondb|pdb)
         if [ -n "${2:-}" ]; then

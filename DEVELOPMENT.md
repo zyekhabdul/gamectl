@@ -60,7 +60,8 @@ src/
 │   ├── 51_remote_sync.sh       # SSH/Rsync & Rclone save synchronization and companion pull helpers
 │   ├── 52_inject_runtime.sh    # Offline GBE Fork injector and mod/OnlineFix DLL override setup
 │   ├── 53_process_hud.sh       # Running process controller HUD and log context preview
-│   └── 54_lan_mesh.sh          # P2P LAN mesh peer manager, lan-pull, lan-share & manifest 404 fallback
+│   ├── 54_lan_mesh.sh          # P2P LAN mesh peer manager, lan-pull, lan-share & manifest 404 fallback
+│   └── 55_live_control.sh      # Real child-PID resolver, pause/resume, trainer launcher & tool bridge
 ├── diagnostics/
 │   └── 60_doctor.sh            # 8-layer system & GPU health diagnostics and cached query_protondb
 ├── tui/
