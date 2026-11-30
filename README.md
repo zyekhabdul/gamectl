@@ -130,7 +130,7 @@ paru -S gamectl-git
 ```bash
 # Build and install Debian package:
 make pkg-deb
-sudo dpkg -i packaging/debian/gamectl_1.5.0_amd64.deb
+sudo dpkg -i packaging/debian/gamectl_1.6.0_amd64.deb
 sudo apt install -f
 ```
 
