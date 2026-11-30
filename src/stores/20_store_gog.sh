@@ -142,7 +142,8 @@ gog_list_owned() {
 }
 
 _gog_parse_free_games_json() {
-    jq -r '
+    local state_tag="${1:-FREE}" include_demos="${2:-0}"
+    jq -r --arg tag "$state_tag" --argjson demos "$include_demos" '
         (if (.products | type) == "array" then .products elif type == "array" then . else error("invalid") end) as $items |
         if any($items[]?; ((.id // "") | tostring | test("[\\t\\r\\n]")) or ((.title // .name // "") | tostring | test("[\\t\\r\\n]")) or ((.storeLink // "") | tostring | test("[\\t\\r\\n]")) or ((.url // "") | tostring | test("[\\t\\r\\n]")) or ((.slug // "") | tostring | test("[\\t\\r\\n]"))) then
             error("TUI free catalog contains TAB, CR or newline")
@@ -150,6 +151,9 @@ _gog_parse_free_games_json() {
             $items[] |
             ((.id // "") | tostring) as $id |
             ((.title // .name // $id) | tostring) as $title |
+            (([(.tags // [])[]? | .slug? // empty] | index("demo")) != null) as $has_demo_tag |
+            ($title | test("(?i)\\b(tech )?demo\\b")) as $has_demo_title |
+            select($demos == 1 or (($has_demo_tag or $has_demo_title) | not)) |
             (if (.operatingSystems | type) == "array" and (.operatingSystems | length) > 0 then
                 ([.operatingSystems[] | tostring | ascii_downcase | if . == "osx" then "mac" else . end] | join(","))
              else
@@ -163,50 +167,66 @@ _gog_parse_free_games_json() {
             (if ($u | startswith("http")) then $u
              elif ($u | length) > 0 then ("https://www.gog.com" + $u)
              elif ($slug | length) > 0 then ("https://www.gog.com/en/game/" + $slug)
-             else "https://www.gog.com/en/games?priceRange=0,0" end) as $claim |
+             else "https://www.gog.com/#giveaway" end) as $claim |
             select($id != "") |
-            [$id, $title, $plats, $claim] | @tsv
+            [$tag, $id, $title, $plats, $claim] | @tsv
         end' 2>/dev/null
 }
 
 gog_free_games() {
-    local as_json=0 refresh=0 arg
+    local as_json=0 refresh=0 include_demos=0 arg
     for arg in "$@"; do
         case "$arg" in
             --json) as_json=1 ;;
             --refresh|-r) refresh=1 ;;
-            --help|-h) echo "Usage: gamectl gog free [--json] [--refresh]"; return 0 ;;
+            --include-demos) include_demos=1 ;;
+            --help|-h) echo "Usage: gamectl gog free [--json] [--refresh] [--include-demos]"; return 0 ;;
             *) echo "[ERROR] Unknown option '$arg' for gog free" >&2; return 1 ;;
         esac
     done
 
-    local cache_file="${XDG_CACHE_HOME:-$HOME/.cache}/gamectl/gog_free_games.json"
-    [ "$refresh" -eq 1 ] && rm -f "$cache_file" 2>/dev/null || true
+    local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/gamectl"
+    [ "$refresh" -eq 1 ] && rm -f "$cache_dir/gog_giveaways.json" "$cache_dir/gog_free_games.json" 2>/dev/null || true
 
+    local give_url="${GAMECTL_GOG_GIVEAWAY_URL:-https://catalog.gog.com/v1/catalog?limit=24&discounted=eq:true&price=between:0,0&productType=in:game,pack}"
     local free_url="${GAMECTL_GOG_FREE_URL:-https://catalog.gog.com/v1/catalog?limit=48&price=between:0,0&productType=in:game,pack&order=desc:bestselling}"
-    local raw_json=""
+    local raw_give="" raw_free=""
     if declare -F fetch_cached_json >/dev/null 2>&1; then
-        raw_json=$(fetch_cached_json "$free_url" "gog_free_games" 1800 2>/dev/null || true)
+        raw_give=$(fetch_cached_json "$give_url" "gog_giveaways" 1800 2>/dev/null || true)
+        raw_free=$(fetch_cached_json "$free_url" "gog_free_games" 1800 2>/dev/null || true)
     elif command -v curl >/dev/null 2>&1; then
-        raw_json=$(curl -fsS --connect-timeout 5 --max-time 15 "$free_url" 2>/dev/null || true)
+        raw_give=$(curl -fsS --connect-timeout 5 --max-time 15 "$give_url" 2>/dev/null || true)
+        raw_free=$(curl -fsS --connect-timeout 5 --max-time 15 "$free_url" 2>/dev/null || true)
     fi
-    [ -n "$raw_json" ] || { echo "[ERROR] Failed to fetch GOG free games catalog." >&2; return 1; }
+    [ -n "$raw_give" ] || [ -n "$raw_free" ] || { echo "[ERROR] Failed to fetch GOG free games catalog." >&2; return 1; }
 
     if [ "$as_json" -eq 1 ]; then
-        printf '%s\n' "$raw_json"
+        jq -n --argjson g "${raw_give:-null}" --argjson f "${raw_free:-null}" '{giveaways: $g, free: $f}' 2>/dev/null || printf '%s\n' "${raw_free:-$raw_give}"
         return 0
     fi
 
-    local parsed
-    parsed=$(printf '%s' "$raw_json" | _gog_parse_free_games_json) || { echo "[ERROR] Invalid GOG free games JSON." >&2; return 1; }
-    [ -n "$parsed" ] || { echo "[INFO] No free GOG titles found." >&2; return 0; }
+    local parsed_give="" parsed_free=""
+    if [ -n "$raw_give" ]; then
+        parsed_give=$(printf '%s' "$raw_give" | _gog_parse_free_games_json "GIVEAWAY" "$include_demos") || { echo "[ERROR] Invalid GOG giveaways JSON." >&2; return 1; }
+    fi
+    if [ -n "$raw_free" ]; then
+        parsed_free=$(printf '%s' "$raw_free" | _gog_parse_free_games_json "FREE" "$include_demos") || { echo "[ERROR] Invalid GOG free games JSON." >&2; return 1; }
+    fi
 
-    local gid gtitle gplats gurl
-    while IFS=$'\t' read -r gid gtitle gplats gurl; do
-        [ -n "$gid" ] || continue
-        declare -F validate_tui_fields >/dev/null 2>&1 && { validate_tui_fields "$gid" "$gtitle" "$gplats" "$gurl" || return 1; }
-        printf '%s\t%s\t%s\t%s\n' "$gid" "$gtitle" "$gplats" "$gurl"
-    done <<< "$parsed"
+    local combined="" gstate gid gtitle gplats gurl
+    declare -A seen_ids=()
+    for line_src in "$parsed_give" "$parsed_free"; do
+        [ -n "$line_src" ] || continue
+        while IFS=$'\t' read -r gstate gid gtitle gplats gurl; do
+            [ -n "$gid" ] || continue
+            [ -n "${seen_ids["$gid"]:-}" ] && continue
+            declare -F validate_tui_fields >/dev/null 2>&1 && { validate_tui_fields "$gstate" "$gid" "$gtitle" "$gplats" "$gurl" || return 1; }
+            seen_ids["$gid"]=1
+            combined+="${gstate}"$'\t'"${gid}"$'\t'"${gtitle}"$'\t'"${gplats}"$'\t'"${gurl}"$'\n'
+        done <<< "$line_src"
+    done
+    [ -n "$combined" ] || { echo "[INFO] No free GOG titles found." >&2; return 0; }
+    printf '%s' "$combined"
 }
 
 store_gog_list_installed() {

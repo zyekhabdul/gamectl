@@ -240,7 +240,7 @@ _gamectl_completions() {
             ;;
         epic)
             if [ "$cword" -eq 2 ]; then
-                COMPREPLY=( $(compgen -W "status auth search download sync launch screamapi --help" -- "$cur") )
+                COMPREPLY=( $(compgen -W "status auth list free search download sync launch screamapi --help" -- "$cur") )
             elif [ "${words[2]:-}" = "screamapi" ] && [[ "$cur" == -* ]]; then
                 COMPREPLY=( $(compgen -W "--revert --dry-run -n --force -f --help -h" -- "$cur") )
             elif [ "$cword" -ge 3 ]; then

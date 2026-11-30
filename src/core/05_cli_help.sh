@@ -18,8 +18,8 @@ Usage:
                       GOG adapter (native gamectl-core engine, gogdl/lgogdownloader, or offline extractor)
   gamectl install-gog <setup.exe|installer.sh> [target_dir] [--title <name>] [--no-prefix]
                       Extract DRM-free GOG offline installer without login & setup prefix (alias: import)
-  gamectl epic <status|auth|search|download|sync|launch|screamapi> [args...]
-                      Epic Games adapter (native gamectl-core engine, legendary fallback, or opt-in ScreamAPI)
+  gamectl epic <status|auth|list|free|search|download|sync|launch|screamapi> [args...]
+                      Epic Games adapter (native gamectl-core, freebies radar, legendary fallback, ScreamAPI)
   gamectl amazon <status|auth|search|download|sync> [args...]
                       Optional Amazon Prime Gaming adapter (delegates to nile)
   gamectl auth [status|gog|epic|amazon|luatools] [args...]

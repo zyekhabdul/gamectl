@@ -79,30 +79,8 @@ _epic_parse_catalog_json() {
         end' 2>/dev/null
 }
 
-store_epic_search() {
-    local query="${1:-}" cli_name="" raw_out="" parsed_rows=""
-    [ -n "$query" ] || { echo "[ERROR] Usage: store_epic_search <query>" >&2; return 1; }
-    cli_name="$(_epic_resolve_cli 2>/dev/null || true)"
-    [ -n "$cli_name" ] || { echo "[ERROR] Epic engine not available (build gamectl-core or install legendary)." >&2; return 1; }
-
-    if [ "$cli_name" = "gamectl-core" ]; then
-        local core_bin
-        core_bin="$(resolve_gamectl_core_bin)"
-        raw_out=$("$core_bin" epic list --json 2>/dev/null) || { echo "[ERROR] Epic catalog query failed (gamectl-core epic list --json)." >&2; return 1; }
-    else
-        raw_out=$(legendary list --json 2>/dev/null) || { echo "[ERROR] Epic catalog query failed (legendary list --json)." >&2; return 1; }
-    fi
-    local trimmed="${raw_out#"${raw_out%%[![:space:]]*}"}"
-    if [ -z "$trimmed" ] || [[ "$trimmed" != "["* ]]; then
-        echo "[ERROR] Invalid Epic search catalog JSON." >&2
-        return 1
-    fi
-    parsed_rows=$(printf '%s' "$raw_out" | _epic_parse_catalog_json "$query") || {
-        echo "[ERROR] Invalid Epic search catalog JSON." >&2
-        return 1
-    }
-    [ -n "$parsed_rows" ] || { echo "[ERROR] Epic catalog search returned no matches for '$query'." >&2; return 1; }
-
+_epic_emit_catalog_rows() {
+    local parsed_rows="$1"
     declare -A installed_ids=()
     if declare -F scan_installed_games >/dev/null 2>&1; then
         local ins_id
@@ -120,6 +98,111 @@ store_epic_search() {
         [ -n "${installed_ids["$app_name"]:-}" ] && row_status="INSTALLED"
         printf 'EPIC\t%s\t%s\t%s\t%s\n' "$app_name" "$title" "${platforms:-windows}" "$row_status"
     done <<< "$parsed_rows"
+}
+
+_epic_fetch_catalog_raw() {
+    local cli_name="" raw_out=""
+    cli_name="$(_epic_resolve_cli 2>/dev/null || true)"
+    [ -n "$cli_name" ] || { echo "[ERROR] Epic engine not available (build gamectl-core or install legendary)." >&2; return 1; }
+    if [ "$cli_name" = "gamectl-core" ]; then
+        local core_bin
+        core_bin="$(resolve_gamectl_core_bin)"
+        raw_out=$("$core_bin" epic list --json 2>/dev/null) || { echo "[ERROR] Epic catalog query failed (gamectl-core epic list --json)." >&2; return 1; }
+    else
+        raw_out=$(legendary list --json 2>/dev/null) || { echo "[ERROR] Epic catalog query failed (legendary list --json)." >&2; return 1; }
+    fi
+    local trimmed="${raw_out#"${raw_out%%[![:space:]]*}"}"
+    if [ -z "$trimmed" ] || [[ "$trimmed" != "["* ]]; then
+        echo "[ERROR] Invalid Epic search catalog JSON." >&2
+        return 1
+    fi
+    printf '%s' "$raw_out"
+}
+
+store_epic_search() {
+    local query="${1:-}" raw_out="" parsed_rows=""
+    [ -n "$query" ] || { echo "[ERROR] Usage: store_epic_search <query>" >&2; return 1; }
+    raw_out="$(_epic_fetch_catalog_raw)" || return $?
+    parsed_rows=$(printf '%s' "$raw_out" | _epic_parse_catalog_json "$query") || {
+        echo "[ERROR] Invalid Epic search catalog JSON." >&2
+        return 1
+    }
+    [ -n "$parsed_rows" ] || { echo "[ERROR] Epic catalog search returned no matches for '$query'." >&2; return 1; }
+    _epic_emit_catalog_rows "$parsed_rows"
+}
+
+epic_list_owned() {
+    local raw_out="" parsed_rows=""
+    raw_out="$(_epic_fetch_catalog_raw)" || return $?
+    parsed_rows=$(printf '%s' "$raw_out" | _epic_parse_catalog_json "") || {
+        echo "[ERROR] Invalid Epic owned library JSON." >&2
+        return 1
+    }
+    [ -n "$parsed_rows" ] || { echo "[INFO] No owned Epic games returned." >&2; return 0; }
+    _epic_emit_catalog_rows "$parsed_rows"
+}
+
+_epic_parse_free_games_json() {
+    jq -r '
+        (.data.Catalog.searchStore.elements // error("invalid")) as $elems |
+        [ $elems[] |
+          ([ .promotions.promotionalOffers[]?.promotionalOffers[]? | select((.discountSetting.discountPercentage // -1) == 0) ] | first // null) as $act |
+          ([ .promotions.upcomingPromotionalOffers[]?.promotionalOffers[]? | select((.discountSetting.discountPercentage // -1) == 0) ] | first // null) as $upc |
+          (if $act != null then {state: "ACTIVE", offer: $act}
+           elif $upc != null then {state: "UPCOMING", offer: $upc}
+           else empty end) as $picked |
+          ((.title // "") | tostring) as $title |
+          (((.catalogNs.mappings[0].pageSlug? // .offerMappings[0].pageSlug? // .productSlug? // .urlSlug? // "") | tostring) | sub("/home$"; "")) as $slug |
+          (if ($slug | length) > 0 then ("https://store.epicgames.com/p/" + $slug) else "https://store.epicgames.com/free-games" end) as $url |
+          ((((($picked.offer.startDate // "") | tostring)[0:10]) + ".." + ((($picked.offer.endDate // "") | tostring)[0:10]))) as $win |
+          if ($title | test("[\\t\\r\\n]")) or ($slug | test("[\\t\\r\\n]")) or ($url | test("[\\t\\r\\n]")) or ($win | test("[\\t\\r\\n]")) then
+              error("TUI free games payload contains TAB, CR or newline")
+          elif ($title | length) == 0 then
+              empty
+          else
+              {rank: (if $picked.state == "ACTIVE" then 0 else 1 end), row: [$picked.state, $title, $win, $slug, $url]}
+          end
+        ] | sort_by(.rank) | .[] | .row | @tsv' 2>/dev/null
+}
+
+epic_free_games() {
+    local as_json=0 refresh=0 arg
+    for arg in "$@"; do
+        case "$arg" in
+            --json) as_json=1 ;;
+            --refresh|-r) refresh=1 ;;
+            --help|-h) echo "Usage: gamectl epic free [--json] [--refresh]"; return 0 ;;
+            *) echo "[ERROR] Unknown option '$arg' for epic free" >&2; return 1 ;;
+        esac
+    done
+
+    local cache_file="${XDG_CACHE_HOME:-$HOME/.cache}/gamectl/epic_free_games.json"
+    [ "$refresh" -eq 1 ] && rm -f "$cache_file" 2>/dev/null || true
+
+    local free_url="${GAMECTL_EPIC_FREE_URL:-https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=en-US&country=US&allowCountries=US}"
+    local raw_json=""
+    if declare -F fetch_cached_json >/dev/null 2>&1; then
+        raw_json=$(fetch_cached_json "$free_url" "epic_free_games" 1800 2>/dev/null || true)
+    elif command -v curl >/dev/null 2>&1; then
+        raw_json=$(curl -fsS --connect-timeout 5 --max-time 15 "$free_url" 2>/dev/null || true)
+    fi
+    [ -n "$raw_json" ] || { echo "[ERROR] Failed to fetch Epic free games catalog." >&2; return 1; }
+
+    if [ "$as_json" -eq 1 ]; then
+        printf '%s\n' "$raw_json"
+        return 0
+    fi
+
+    local parsed
+    parsed=$(printf '%s' "$raw_json" | _epic_parse_free_games_json) || { echo "[ERROR] Invalid Epic free games JSON." >&2; return 1; }
+    [ -n "$parsed" ] || { echo "[INFO] No active or upcoming Epic free promotions found." >&2; return 0; }
+
+    local e_state e_title e_win e_slug e_url
+    while IFS=$'\t' read -r e_state e_title e_win e_slug e_url; do
+        [ -n "$e_state" ] && [ -n "$e_title" ] || continue
+        declare -F validate_tui_fields >/dev/null 2>&1 && { validate_tui_fields "$e_state" "$e_title" "$e_win" "$e_slug" "$e_url" || return 1; }
+        printf '%s\t%s\t%s\t%s\t%s\n' "$e_state" "$e_title" "$e_win" "$e_slug" "$e_url"
+    done <<< "$parsed"
 }
 
 store_epic_list_installed() {
@@ -174,6 +257,8 @@ epic_cli() {
             else
                 echo "[ERROR] Epic auth requires gamectl-core or legendary." >&2; return 1
             fi ;;
+        list) epic_list_owned "$@" ;;
+        free) epic_free_games "$@" ;;
         search) store_dispatch epic search "$@" ;;
         download) store_dispatch epic download "$@" ;;
         sync) store_dispatch epic sync "$@" ;;
@@ -198,8 +283,8 @@ epic_cli() {
             fi ;;
         screamapi)
             epic_screamapi_inject "$@" ;;
-        --help|-h|help) echo "Usage: gamectl epic <status|auth|search|download|sync|launch|screamapi> [args...]" ;;
-        *) echo "[ERROR] Unknown epic subcommand '$action'. Usage: gamectl epic <status|auth|search|download|sync|launch|screamapi> [args...]" >&2; return 1 ;;
+        --help|-h|help) echo "Usage: gamectl epic <status|auth|list|free|search|download|sync|launch|screamapi> [args...]" ;;
+        *) echo "[ERROR] Unknown epic subcommand '$action'. Usage: gamectl epic <status|auth|list|free|search|download|sync|launch|screamapi> [args...]" >&2; return 1 ;;
     esac
 }
 
