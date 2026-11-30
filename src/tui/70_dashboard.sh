@@ -154,10 +154,10 @@ EOF
         fzf_out=$(echo "$menu_entries" | fzf \
             --delimiter=$'\t' \
             --with-nth=2,3 \
-            --expect=ctrl-l,ctrl-p \
+            --expect=ctrl-l,ctrl-p,ctrl-a \
             --border-label="  ╢ gamectl :: Master Dashboard Hub ╟  " \
             --border-label-pos=2 \
-            --header="Enter: Open │ 1-7: Quick Select │ Ctrl-P: Process Controller │ Ctrl-L: Logs │ Esc: Exit" \
+            --header="Enter: Open │ 1-7: Quick Select │ Ctrl-A: Stores/Auth │ Ctrl-P: Process Controller │ Ctrl-L: Logs │ Esc: Exit" \
             --prompt="Dashboard > " \
             --preview='"$GAMECTL_PREVIEW_BIN" --preview-dashboard {1} "$GAMECTL_GAME_COUNT"' \
             --preview-window=right:55%:border-rounded:wrap \
@@ -181,6 +181,9 @@ EOF
             continue
         elif [ "$trigger_key" = "ctrl-p" ]; then
             manage_active_processes_interactive || return $?
+            continue
+        elif [ "$trigger_key" = "ctrl-a" ]; then
+            store_hub_interactive || return $?
             continue
         fi
 
@@ -371,7 +374,7 @@ library_menu() {
         fzf_out=$(scan_installed_games --formatted --store "$active_store" | fzf \
             --delimiter=$'\t' \
             --with-nth=1,2,3 \
-            --expect=ctrl-f,ctrl-d,ctrl-l,ctrl-o,ctrl-p,ctrl-i,ctrl-s,ctrl-b,ctrl-r,ctrl-x,tab,alt-s \
+            --expect=ctrl-f,ctrl-d,ctrl-l,ctrl-o,ctrl-p,ctrl-i,ctrl-s,ctrl-b,ctrl-r,ctrl-x,tab,alt-s,ctrl-a \
             --border-label="$lib_label" \
             --border-label-pos=2 \
             --header="$lib_header" \
@@ -423,14 +426,18 @@ library_menu() {
 
         [ -z "$selection" ] && continue
 
-        local sel_appid sel_title sel_status sel_dir sel_bin
+        local sel_appid sel_title sel_status sel_dir sel_bin sel_store
         sel_appid=$(echo "$selection" | awk -F'\t' '{print $1}')
         sel_title=$(echo "$selection" | awk -F'\t' '{print $2}')
         sel_status=$(echo "$selection" | awk -F'\t' '{print $3}')
         sel_dir=$(echo "$selection" | awk -F'\t' '{print $4}')
         sel_bin=$(echo "$selection" | awk -F'\t' '{print $5}')
+        sel_store=$(echo "$selection" | awk -F'\t' '{print $6}')
 
         case "$trigger_key" in
+            ctrl-a)
+                open_store_action_palette "$sel_appid" "$sel_title" "$sel_status" "$sel_dir" "$sel_bin" "$sel_store" || return $?
+                invalidate_scan_cache; continue ;;
             ctrl-d)
                 if tui_run_engine --fail-title "Desktop Shortcut Failed" "Create Desktop Shortcut (${sel_title:-$sel_dir})" create_desktop_entry "$sel_dir" "$sel_title"; then
                     tui_modal_notice "Desktop Shortcut Created" "Created application launcher for:\n${sel_title:-$sel_dir}\nSaved to ~/.local/share/applications/" || return $?

@@ -124,10 +124,10 @@
 
 ---
 
-## ANTREAN BERIKUTNYA: WORK PACKET 44A: MULTI-STORE TUI HUB, EPIC FREEBIES RADAR & STORE-AWARE ACTION PALETTE
+## WORK PACKET 44A: MULTI-STORE TUI HUB, EPIC & GOG FREEBIES RADAR & STORE-AWARE ACTION PALETTE
 
 - **Track**: Feature / Sovereign Multi-Store & Library UX Unification (WP44A)
-- **Status**: QUEUED AFTER WP45 [0/4 PACKETS]
+- **Status**: COMPLETED [4/4 PACKETS] — Terverifikasi Lokal & Live Radar (`test_cli.sh 148/148`, `test_remediation.sh 63/63`, `unittest 42/42`)
 - **Prasyarat**: WP44B (`a290fd8`, Live Process Control, `tui_exec_interactive`, In-Prefix Trainer & External Tool Bridge) + **WP45 (Native Rust GOG Engine)**.
 - **Riwayat Selesai**: WP33..WP41 (`597b73f`), WP42 (`05_cli_help.sh`, `21_gog_installer.sh`, `54_lan_mesh.sh`, `crates/gamectl-core/`), WP43 (`72_store_tui.sh`, `gamectl import`, `gamectl lan-share`, `31_epic_screamapi.sh`), `v1.6.0` (`3dcd341`), WP44B (`a290fd8`, `55_live_control.sh`, `tui_exec_interactive`).
 - **Basis**: `docs/SOVEREIGN_ORIGINAL_PURPOSE.md` dan `docs/IDEAS.md` (Domain I & Section 6 Tier 1; Playtime Tracker ditunda ke WP terpisah agar `50_launcher.sh` tetap steril).
@@ -162,7 +162,7 @@ Audit LOC eksisting (`DEFAULT_MAX_LOC = 600`):
 
 ## 3. Rencana Eksekusi Detail (Packet 44A-1 - 44A-4)
 
-### [ ] Packet 44A-1: Epic Free Games Radar (`gamectl epic free`) & Full Owned List (`gamectl epic list`)
+### [x] Packet 44A-1: Epic Free Games Radar (`gamectl epic free`), Full Owned List (`gamectl epic list`) & GOG Giveaway/Free Non-Demo Radar (`gamectl gog free`)
 - **Target Files**: `src/stores/30_store_epic.sh`, `src/core/05_cli_help.sh`, `completions/gamectl.bash`, `tests/test_remediation.sh`
 - **Langkah Teknis**:
   1. Tambahkan `_epic_parse_free_games_json` di `src/stores/30_store_epic.sh`:
@@ -180,7 +180,7 @@ Audit LOC eksisting (`DEFAULT_MAX_LOC = 600`):
   - `gamectl epic free` mem-parse fixture JSON `freeGamesPromotions` menjadi baris `ACTIVE` & `UPCOMING` dengan URL valid dan menolak karakter `\t`/`\r`/`\n`.
   - `gamectl epic list` menampilkan seluruh library Epic tanpa perlu argumen query.
 
-### [ ] Packet 44A-2: Multi-Store & Auth Hub TUI (`Ctrl-A` di Dashboard -> Auth, Freebies, Owned Epic, GOG Import)
+### [x] Packet 44A-2: Multi-Store & Auth Hub TUI (`Ctrl-A` di Dashboard -> Auth, Freebies, Owned Epic & GOG, GOG Import)
 - **Target Files**: `src/tui/72_store_tui.sh`, `src/tui/70_dashboard.sh`, `tests/test_remediation.sh`
 - **Langkah Teknis**:
   1. Implementasikan di `src/tui/72_store_tui.sh`:
@@ -200,7 +200,7 @@ Audit LOC eksisting (`DEFAULT_MAX_LOC = 600`):
   - User dapat login Epic/GOG/Amazon, melihat daftar game gratis Epic & GOG, browse & download seluruh game Epic & GOG miliknya, serta import installer GOG langsung dari Dashboard TUI (`Ctrl-A`).
   - Menu nomor `1-7` di `dashboard_menu` tetap identik (seluruh test `test_tui_safety.py` lulus tanpa perubahan).
 
-### [ ] Packet 44A-3: Store-Aware Action Palette (`Ctrl-A` di Library TUI)
+### [x] Packet 44A-3: Store-Aware Action Palette (`Ctrl-A` di Library TUI)
 - **Target Files**: `src/tui/72_store_tui.sh`, `src/tui/70_dashboard.sh`, `tests/test_remediation.sh`
 - **Langkah Teknis**:
   1. Implementasikan `build_store_action_palette <store> <game_dir> <game_bin> <appid>` di `src/tui/72_store_tui.sh` (pure function, output TSV `ACTION_ID\tLABEL\tDESC`):
@@ -221,7 +221,7 @@ Audit LOC eksisting (`DEFAULT_MAX_LOC = 600`):
   - `build_store_action_palette` menampilkan aksi yang relevan per store (`EPIC` menampilkan ScreamAPI dan TIDAK menampilkan `gbe-inject`/`steamstub`; `STEAM`/`STANDALONE` menampilkan `gbe-inject`/`steamstub` dan TIDAK menampilkan `epic-screamapi`; game Native Linux tanpa `pfx/` menyembunyikan aksi `pfx`).
   - `70_dashboard.sh <= 600` LOC dan `72_store_tui.sh <= 600` LOC.
 
-### [ ] Packet 44A-4: Regression Contract Tests, Bundle Rebuild & Full Verification
+### [x] Packet 44A-4: Regression Contract Tests, Bundle Rebuild & Full Verification
 - **Target Files**: `tests/test_remediation.sh`, `bin/gamectl`, `PLAN.md`
 - **Langkah Teknis**:
   1. Tambahkan contract tests WP44A di `tests/test_remediation.sh`:
