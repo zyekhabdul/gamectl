@@ -4,14 +4,14 @@ All notable changes to `gamectl` are documented in this file according to [Keep 
 
 ---
 
-## [Unreleased]
+## [1.6.0] - 2026-11-30
 
 ### Added
 - **Dynamic auto-prune multi-store TUI (`Tab` & `Alt-S`)**: Library filter cycles only through stores that have installed games or active authenticated sessions (`Installed-or-Authenticated` pruning), keeping unconfigured `EPIC`/`GOG`/`AMAZON` tabs hidden.
 - **GOG offline installer importer (`gamectl install-gog` / `gamectl import`)**: Extracts DRM-free `.exe` (`innoextract`) and `.sh` (MojoSetup) installers without web login, audits symlinks against traversal, initializes `$GAME_DIR/saves/` and Wine prefixes, and registers `[GOG]` library metadata.
 - **P2P LAN mesh (`gamectl lan-pull`, `gamectl lan-share` & `gamectl peers`)**: Manages companion SSH peers (`~/.config/gamectl/peers`), pulls or pushes manifests and installed games over `rsync`/SSH (excluding `pfx/` and `.save_snapshots/`), enforces active-process and path-traversal guards, and provides automatic LAN fallback when external Steam manifest providers return 404.
 - **Opt-in Epic ScreamAPI DLC unlocker (`gamectl setup-screamapi`, `gamectl epic screamapi`)**: Provisions proxy DLL templates with SHA-256 and zip-slip verification, enforces an Anti-Cheat Hard-Stop (`EasyAntiCheat`/`BattlEye`/`EOSAntiCheat`), preserves original libraries as `EOSSDK-Win*-Shipping_o.dll` (forwarding target + atomic `--revert`), and wires `WINEDLLOVERRIDES`.
-- **MIT Rust core crate (`crates/gamectl-core/`, `gamectl-core`)**: Separate MIT-licensed native engine implementing Epic OAuth2, library/assets resolution, binary (`0x44BEC00C`) and JSON manifest parsing, parallel chunk downloading (`0xB1FE3AA2`), and `epic_installed.json` tracking with `legendary` fallback preserved.
+- **MIT Rust core crate (`crates/gamectl-core/`, `gamectl-core`)**: Separate MIT-licensed native engine implementing Epic OAuth2 (atomic `0o600` session writes), library/assets resolution, binary (`0x44BEC00C`) and JSON manifest parsing, parallel chunk downloading (`0xB1FE3AA2`), `epic_installed.json` tracking with `legendary` fallback preserved, and 14 Rust unit/CLI tests.
 - **Store catalog preview metadata & Linux runtime hardening**: Extended Steam `appdetails` and cached Epic metadata previews, subdirectory Linux binary discovery (`Priority 5a`), and `GLIBC_TUNABLES=glibc.rtld.execstack=2` guard in `launch_game`.
 
 ### Changed
@@ -21,6 +21,7 @@ All notable changes to `gamectl` are documented in this file according to [Keep 
 
 ### Fixed
 - Escaped POSIX single quotes and rejected newline/carriage-return control characters in `lan_pull` remote SSH queries (`src/runners/54_lan_mesh.sh`), with offline Test 44 isolation and apostrophe/metacharacter injection regression coverage.
+- Captured `store_list_registered` and `store_list_available` before `grep` in `tests/test_remediation.sh` to prevent `pipefail` SIGPIPE failures when `gamectl-core` is installed.
 
 ## [1.5.0] - 2026-11-26
 
