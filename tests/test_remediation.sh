@@ -5482,6 +5482,25 @@ EOF
         err_out=$(GAMECTL_PROC_ROOT="$t_dir/proc" pause_game_process 200 2>&1) || rc=$?
         [ "$rc" -ne 0 ] || exit 1
         grep -Fq 'Refusing to SIGSTOP wineserver' <<< "$err_out" || exit 1
+
+        # Terminating a currently-paused (state T) process must resume and exit cleanly
+        printf 'PID=%s\nTITLE=PauseKillGame\nDIR=%s\nBIN=sleep\nLOG=%s/g.log\nSCOPE_UNIT=\nSANDBOXED=0\n' \
+            "$child_pid" "$t_dir/game" "$t_dir" > "$info_f"
+        list_active_games() { printf '%s\x1fPauseKillGame\x1f%s\x1fsleep\x1f%s/g.log\x1f%s\x1f\n' "$child_pid" "$t_dir/game" "$t_dir" "$info_f"; }
+        pause_game_process "$child_pid" >/dev/null || exit 1
+        [ -f "$t_dir/runtime/active_games/${child_pid}.paused" ] || exit 1
+        local dead_pid="$child_pid"
+        _live_resume_raw "$dead_pid" "" "$dead_pid"
+        kill -TERM "$dead_pid" 2>/dev/null || true
+        wait "$dead_pid" 2>/dev/null || true
+        child_pid=""
+        ! is_pid_running "$dead_pid" || exit 1
+        [ ! -f "$t_dir/runtime/active_games/${dead_pid}.paused" ] || exit 1
+
+        # tui_exec_interactive preserves caller errexit & 53_process_hud.sh routes Options 7/8 through it
+        bash -c 'set -e; source "$1/src/core/12_tui_primitives.sh"; set +e; tui_exec_interactive "T" false; [[ $- != *e* ]]; rc=$?; set -e; tui_exec_interactive "T2" true; [[ $- == *e* ]] && [ "$rc" -eq 0 ]' _ "$REPO_ROOT" || exit 1
+        grep -Fq 'tui_exec_interactive "Launch Trainer' "$REPO_ROOT/src/runners/53_process_hud.sh" || exit 1
+        grep -Fq 'tui_exec_interactive "Attach $chosen_tool"' "$REPO_ROOT/src/runners/53_process_hud.sh" || exit 1
     )
 }
 run_test "Instant Pause/Resume (SIGSTOP/SIGCONT, cgroups & wineserver guard, WP44B-2)" test_wp44b_pause_resume_contract
@@ -5552,10 +5571,45 @@ EOF
         dry_out=$(launch_game_trainer "$t_dir/game" "GoodTrainer.exe" --force --dry-run 2>&1) || exit 1
         grep -Fq "[DRY-RUN]" <<< "$dry_out" || exit 1
 
-        # 5. GAMECTL_TRAINER_EXE -> GAMECTL_RESOLVED_TRAINER_CMD hook
+        # 5. GAMECTL_TRAINER_EXE -> PROTON_REMOTE_DEBUG_CMD E2E via launch_game + zero leak on next launch
         rm -f "$t_dir/game/EasyAntiCheat_x64.dll"
         GAMECTL_TRAINER_EXE="$t_dir/game/.trainers/GoodTrainer.exe" prepare_launch_trainer_env "$t_dir/game" || exit 1
         [ "$GAMECTL_RESOLVED_TRAINER_CMD" = "$t_dir/game/.trainers/GoodTrainer.exe" ] || exit 1
+
+        mkdir -p "$t_dir/mock_proton"
+        touch "$t_dir/game/game.exe"
+        cat <<'EOF' > "$t_dir/mock_proton/proton"
+#!/usr/bin/env bash
+printf 'PROTON_REMOTE_DEBUG_CMD=%s\n' "${PROTON_REMOTE_DEBUG_CMD:-UNSET}" > "${GAMECTL_PROTON_LOG}"
+sleep 0.2
+exit 0
+EOF
+        chmod +x "$t_dir/mock_proton/proton"
+        export GAMECTL_PROTON_LOG="$t_dir/proton_env.log"
+
+        source "$REPO_ROOT/src/core/16_steamstub.sh"
+        source "$REPO_ROOT/src/core/19_gbe_templates.sh"
+        source "$REPO_ROOT/src/steam/20_discovery.sh"
+        source "$REPO_ROOT/src/runners/42_graphics_isolation.sh"
+        source "$REPO_ROOT/src/runners/52_inject_runtime.sh"
+        source "$REPO_ROOT/src/runners/50_launcher.sh"
+        find_runner() { echo "$t_dir/mock_proton/proton"; }
+
+        GAMECTL_TRAINER_EXE="$t_dir/game/.trainers/GoodTrainer.exe" GAMECTL_IN_ALT_SCREEN=1 \
+            launch_game "$t_dir/game" "game.exe" "TrainerE2E" --no-scope >/dev/null || exit 1
+        for _ in $(seq 1 30); do
+            kill -0 "${GAMECTL_LAST_LAUNCH_PID:-0}" 2>/dev/null || break
+            sleep 0.1
+        done
+        grep -Fxq "PROTON_REMOTE_DEBUG_CMD=$t_dir/game/.trainers/GoodTrainer.exe" "$GAMECTL_PROTON_LOG" || exit 1
+
+        : > "$GAMECTL_PROTON_LOG"
+        GAMECTL_IN_ALT_SCREEN=1 launch_game "$t_dir/game" "game.exe" "NoTrainerE2E" --no-scope >/dev/null || exit 1
+        for _ in $(seq 1 30); do
+            kill -0 "${GAMECTL_LAST_LAUNCH_PID:-0}" 2>/dev/null || break
+            sleep 0.1
+        done
+        grep -Fxq "PROTON_REMOTE_DEBUG_CMD=UNSET" "$GAMECTL_PROTON_LOG" || exit 1
     )
 }
 run_test "In-Prefix Trainer (pfx run, .trainers/, AC Hard-Stop & Save Gate, WP44B-3)" test_wp44b_in_prefix_trainer_contract
@@ -5618,23 +5672,33 @@ EOF
         out=$(PATH="$t_dir/bin:$PATH" attach_external_tool "$child_pid" scanmem --force --dry-run 2>&1) || exit 1
         grep -Fq "[DRY-RUN]" <<< "$out" || exit 1
 
-        # 3. doctor Layer 8 ptrace_scope probe (0 -> [READY], 1 -> [INFO], 2 -> [WARN]) and Live Tools [OPT]
-        local doc_out=""
-        doc_out=$(GAMECTL_PTRACE_SCOPE_FILE="$t_dir/ptrace_scope" doctor_audit 2>&1 | sed -r 's/\x1B\[[0-9;]*[mK]//g' || true)
+        # 3. doctor Layer 8 ptrace_scope probe (0 -> [READY], 1 -> [INFO] +0 warn, 2 -> [WARN] +1 warn) and Live Tools [OPT]
+        local doc_out="" warn_p0="" warn_p1="" warn_p2=""
+        _extract_warn_cnt() { sed -n 's/.*Warnings: \([0-9][0-9]*\).*/\1/p' <<< "$1" | head -n 1; }
+
+        printf '0\n' > "$t_dir/ptrace_scope"
+        doc_out=$(PATH="$t_dir/empty_bin:/usr/bin:/bin" GAMECTL_PTRACE_SCOPE_FILE="$t_dir/ptrace_scope" doctor_audit 2>&1 | sed -r 's/\x1B\[[0-9;]*[mK]//g' || true)
+        grep -Fq "[READY] (ptrace_scope=0" <<< "$doc_out" || exit 1
+        warn_p0=$(_extract_warn_cnt "$doc_out")
+
+        printf '1\n' > "$t_dir/ptrace_scope"
+        doc_out=$(PATH="$t_dir/empty_bin:/usr/bin:/bin" GAMECTL_PTRACE_SCOPE_FILE="$t_dir/ptrace_scope" doctor_audit 2>&1 | sed -r 's/\x1B\[[0-9;]*[mK]//g' || true)
         grep -Fq "Yama ptrace_scope" <<< "$doc_out" || exit 1
         grep -Fq "ptrace_scope=1" <<< "$doc_out" || exit 1
         grep -Fq "Live Tools" <<< "$doc_out" || exit 1
-
-        printf '0\n' > "$t_dir/ptrace_scope"
-        doc_out=$(GAMECTL_PTRACE_SCOPE_FILE="$t_dir/ptrace_scope" doctor_audit 2>&1 | sed -r 's/\x1B\[[0-9;]*[mK]//g' || true)
-        grep -Fq "[READY] (ptrace_scope=0" <<< "$doc_out" || exit 1
+        if ! command -v scanmem >/dev/null 2>&1 && ! command -v PINCE >/dev/null 2>&1 && ! command -v pince >/dev/null 2>&1 && ! command -v ceserver >/dev/null 2>&1; then
+            grep -Fq "Live Tools" <<< "$doc_out" && grep -Fq "[OPT]" <<< "$doc_out" || exit 1
+        fi
+        warn_p1=$(_extract_warn_cnt "$doc_out")
 
         printf '2\n' > "$t_dir/ptrace_scope"
         doc_out=$(PATH="$t_dir/empty_bin:/usr/bin:/bin" GAMECTL_PTRACE_SCOPE_FILE="$t_dir/ptrace_scope" doctor_audit 2>&1 | sed -r 's/\x1B\[[0-9;]*[mK]//g' || true)
         grep -Fq "[WARN] ptrace_scope=2" <<< "$doc_out" || exit 1
-        if ! command -v scanmem >/dev/null 2>&1 && ! command -v PINCE >/dev/null 2>&1 && ! command -v pince >/dev/null 2>&1 && ! command -v ceserver >/dev/null 2>&1; then
-            grep -Fq "Live Tools" <<< "$doc_out" && grep -Fq "[OPT]" <<< "$doc_out" || exit 1
-        fi
+        warn_p2=$(_extract_warn_cnt "$doc_out")
+
+        [ -n "$warn_p0" ] && [ -n "$warn_p1" ] && [ -n "$warn_p2" ] || exit 1
+        [ "$warn_p1" -eq "$warn_p0" ] || exit 1
+        [ "$warn_p2" -eq $((warn_p1 + 1)) ] || exit 1
     )
 }
 run_test "External Tool Bridge & doctor Layer 8 ptrace_scope Probe (WP44B-4)" test_wp44b_external_tool_bridge_and_doctor_contract
