@@ -331,7 +331,7 @@ launch_game() {
             [ -n "$fn" ] && export -fn "$fn" 2>/dev/null || true
         done < <(declare -Fx | awk '{print $NF}')
         local -a final_cmd=()
-        [ ${#sandbox_cmd[@]} -gt 0 ] && final_cmd+=("${sandbox_cmd[@]}")
+        [ -n "${GAMECTL_RESOLVED_TRAINER_CMD:-}" ] && export PROTON_REMOTE_DEBUG_CMD="$GAMECTL_RESOLVED_TRAINER_CMD"; [ ${#sandbox_cmd[@]} -gt 0 ] && final_cmd+=("${sandbox_cmd[@]}")
         final_cmd+=("$@")
         if [ "$use_scope" = true ]; then
             exec systemd-run --user --scope --quiet --unit="gamectl-${safe_title}-${BASHPID}" --description="gamectl: ${title}" "${final_cmd[@]}"
@@ -378,6 +378,7 @@ launch_game() {
         _launch_echo "[INFO] Isolated Wine Prefix: $pfx_dir"
         _launch_echo "[INFO] Log stream: $log_file"
 
+        GAMECTL_RESOLVED_TRAINER_CMD=""; [ -n "${GAMECTL_TRAINER_EXE:-}" ] && { prepare_launch_trainer_env "$gdir" || { _restore_launch_state; return 1; }; }
         case "$GAMECTL_WIN_RUNNER_KIND" in
             umu)
                 (
@@ -465,6 +466,7 @@ BIN=$gbin
 LOG=$log_file
 START=$(date +%s)
 SCOPE_UNIT=$unit_name
+SANDBOXED=$(( ${#sandbox_cmd[@]} > 0 ? 1 : 0 ))
 EOF
     notify_tui_listeners
 
@@ -484,7 +486,7 @@ EOF
             ws_bin="$(get_wineserver_bin "${runner_bin:-}" 2>/dev/null || true)"
             [ -n "$ws_bin" ] && WINEPREFIX="$pfx_dir" "$ws_bin" -w 2>/dev/null || true
         fi
-        rm -f "$info_file" 2>/dev/null || true
+        rm -f "$info_file" "${info_file%.info}.paused" 2>/dev/null || true
         record_game_exit_event "$game_pid" "$title" "$gdir" "$log_file"; notify_tui_listeners
         if [ "$is_win" = true ] && [ "${GAMECTL_ACTIVE_AUTO_LOCATE_SAVES:-0}" = "1" ] && [ -d "$gdir/pfx" ]; then
             collect_prefix_saves "$gdir" true || true
@@ -587,7 +589,7 @@ cli_launch() {
 # Standalone-source compatibility: load split launcher submodules when sourced directly outside bin/gamectl
 if [ -z "${GAMECTL_BUNDLED:-}" ] && [ -n "${BASH_SOURCE[0]:-}" ]; then
     _launcher_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
-    for _launcher_sub in 51_remote_sync.sh 52_inject_runtime.sh 53_process_hud.sh; do
+    for _launcher_sub in 51_remote_sync.sh 52_inject_runtime.sh 55_live_control.sh 53_process_hud.sh; do
         if [ -f "$_launcher_dir/$_launcher_sub" ]; then
             # shellcheck source=/dev/null
             source "$_launcher_dir/$_launcher_sub"

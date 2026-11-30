@@ -48,6 +48,7 @@ MODULES=(
     "$REPO_ROOT/src/runners/51_remote_sync.sh"
     "$REPO_ROOT/src/runners/54_lan_mesh.sh"
     "$REPO_ROOT/src/runners/52_inject_runtime.sh"
+    "$REPO_ROOT/src/runners/55_live_control.sh"
     "$REPO_ROOT/src/runners/53_process_hud.sh"
     "$REPO_ROOT/src/diagnostics/60_doctor.sh"
     "$REPO_ROOT/src/tui/70_dashboard.sh"
