@@ -93,7 +93,7 @@ async fn handle_epic(args: &[String]) -> Result<()> {
     }
 }
 
-async fn cmd_epic_auth(http: &Client, args: &[String]) -> Result<()> {
+fn parse_epic_auth_args(args: &[String]) -> Result<(String, String)> {
     let mut code = String::new();
     let mut json_file = String::new();
     let mut i = 0;
@@ -118,6 +118,11 @@ async fn cmd_epic_auth(http: &Client, args: &[String]) -> Result<()> {
             }
         }
     }
+    Ok((code, json_file))
+}
+
+async fn cmd_epic_auth(http: &Client, args: &[String]) -> Result<()> {
+    let (mut code, json_file) = parse_epic_auth_args(args)?;
 
     if !json_file.is_empty() {
         let raw = std::fs::read_to_string(&json_file)?;
@@ -194,7 +199,7 @@ async fn cmd_epic_info(http: &Client, args: &[String]) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_epic_install(http: &Client, args: &[String]) -> Result<()> {
+fn parse_epic_install_args(args: &[String]) -> Result<(String, String, String, bool)> {
     let mut app_name = String::new();
     let mut target_dir = String::new();
     let mut platform = "Windows".to_string();
@@ -236,6 +241,11 @@ async fn cmd_epic_install(http: &Client, args: &[String]) -> Result<()> {
                 .to_string(),
         ));
     }
+    Ok((app_name, target_dir, platform, dry_run))
+}
+
+async fn cmd_epic_install(http: &Client, args: &[String]) -> Result<()> {
+    let (app_name, target_dir, platform, dry_run) = parse_epic_install_args(args)?;
 
     if load_session_from_disk().is_none() {
         return Err(CoreError::Auth(
@@ -293,4 +303,84 @@ fn cmd_manifest_inspect(args: &[String]) -> Result<()> {
     });
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_epic_auth_args_covers_flags_positional_and_errors() {
+        assert_eq!(
+            parse_epic_auth_args(&s(&["--code", "abc123"])).expect("flag code"),
+            ("abc123".to_string(), String::new())
+        );
+        assert_eq!(
+            parse_epic_auth_args(&s(&["--json", "/tmp/sess.json"])).expect("json file"),
+            (String::new(), "/tmp/sess.json".to_string())
+        );
+        assert_eq!(
+            parse_epic_auth_args(&s(&["pos_code"])).expect("positional code"),
+            ("pos_code".to_string(), String::new())
+        );
+        assert!(parse_epic_auth_args(&s(&["--bogus"])).is_err());
+    }
+
+    #[test]
+    fn parse_epic_install_args_covers_options_and_required_fields() {
+        let parsed = parse_epic_install_args(&s(&[
+            "Hades",
+            "--game-folder",
+            "/games/Hades",
+            "--platform",
+            "Linux",
+            "-n",
+            "-y",
+        ]))
+        .expect("install args");
+        assert_eq!(
+            parsed,
+            (
+                "Hades".to_string(),
+                "/games/Hades".to_string(),
+                "Linux".to_string(),
+                true
+            )
+        );
+
+        assert!(parse_epic_install_args(&s(&["Hades"])).is_err());
+        assert!(parse_epic_install_args(&s(&["--dir", "/games/Hades"])).is_err());
+        assert!(parse_epic_install_args(&s(&["Hades", "--dir", "/g", "--unknown"])).is_err());
+    }
+
+    #[test]
+    fn cmd_manifest_inspect_validates_file_and_args() {
+        assert!(cmd_manifest_inspect(&[]).is_err());
+        assert!(cmd_manifest_inspect(&s(&["/nonexistent/path/bad.manifest"])).is_err());
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mf_path = dir.path().join("sample.manifest");
+        let json_mf = serde_json::json!({
+            "AppNameString": "TestApp",
+            "BuildVersionString": "1.2.3",
+            "ManifestFileVersion": "000000000018",
+            "LaunchExe": "Binaries/Game.exe",
+            "FileManifestList": [{
+                "Filename": "Binaries/Game.exe",
+                "FileHash": "",
+                "FileChunkParts": []
+            }],
+            "ChunkHashList": {},
+            "ChunkShaList": {},
+            "DataGroupList": {},
+            "ChunkFilesizeList": {}
+        });
+        std::fs::write(&mf_path, serde_json::to_vec(&json_mf).expect("json"))
+            .expect("write manifest");
+        cmd_manifest_inspect(&s(&[&mf_path.to_string_lossy()])).expect("inspect ok");
+    }
 }

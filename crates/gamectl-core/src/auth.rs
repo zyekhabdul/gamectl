@@ -116,19 +116,84 @@ pub fn load_session_from_disk() -> Option<EpicSession> {
 }
 
 pub fn save_session_to_path(path: &Path, session: &EpicSession) -> Result<()> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    let body = serde_json::to_string_pretty(session)?;
-    std::fs::write(&tmp, format!("{body}\n"))?;
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("epic_auth.json");
+    let tmp = path.with_file_name(format!(".{fname}.tmp.{}", std::process::id()));
+    let body = format!("{}\n", serde_json::to_string_pretty(session)?);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut fh = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        fh.write_all(body.as_bytes())?;
+        fh.flush()?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&tmp, body.as_bytes())?;
     }
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+pub fn parse_oauth_token_response(
+    status: reqwest::StatusCode,
+    bytes: &[u8],
+    fallback: Option<&EpicSession>,
+) -> Result<EpicSession> {
+    let payload: OAuthTokenResponse = serde_json::from_slice(bytes)?;
+    if !status.is_success() {
+        let msg = payload
+            .error_message
+            .or(payload.error)
+            .unwrap_or_else(|| format!("HTTP {status}"));
+        return Err(if fallback.is_some() {
+            CoreError::Auth(format!("token refresh failed: {msg}"))
+        } else {
+            CoreError::Auth(msg)
+        });
+    }
+
+    let access_token = payload.access_token.ok_or_else(|| {
+        CoreError::Auth(if fallback.is_some() {
+            "missing access_token on refresh".to_string()
+        } else {
+            "missing access_token in Epic response".to_string()
+        })
+    })?;
+    let refresh_token = match (payload.refresh_token, fallback) {
+        (Some(rt), _) => rt,
+        (None, Some(prev)) => prev.refresh_token.clone(),
+        (None, None) => {
+            return Err(CoreError::Auth(
+                "missing refresh_token in Epic response".to_string(),
+            ));
+        }
+    };
+
+    Ok(EpicSession {
+        access_token,
+        refresh_token,
+        account_id: payload
+            .account_id
+            .unwrap_or_else(|| fallback.map_or_else(String::new, |p| p.account_id.clone())),
+        display_name: payload
+            .display_name
+            .unwrap_or_else(|| fallback.map_or_else(String::new, |p| p.display_name.clone())),
+        expires_at_unix: now_unix().saturating_add(payload.expires_in.unwrap_or(7200)),
+    })
 }
 
 pub async fn exchange_authorization_code(http: &Client, code: &str) -> Result<EpicSession> {
@@ -153,29 +218,7 @@ pub async fn exchange_authorization_code(http: &Client, code: &str) -> Result<Ep
 
     let status = resp.status();
     let bytes = resp.bytes().await?;
-    let payload: OAuthTokenResponse = serde_json::from_slice(&bytes)?;
-    if !status.is_success() {
-        let msg = payload
-            .error_message
-            .or(payload.error)
-            .unwrap_or_else(|| format!("HTTP {status}"));
-        return Err(CoreError::Auth(msg));
-    }
-
-    let access_token = payload
-        .access_token
-        .ok_or_else(|| CoreError::Auth("missing access_token in Epic response".to_string()))?;
-    let refresh_token = payload
-        .refresh_token
-        .ok_or_else(|| CoreError::Auth("missing refresh_token in Epic response".to_string()))?;
-
-    let session = EpicSession {
-        access_token,
-        refresh_token,
-        account_id: payload.account_id.unwrap_or_default(),
-        display_name: payload.display_name.unwrap_or_default(),
-        expires_at_unix: now_unix().saturating_add(payload.expires_in.unwrap_or(7200)),
-    };
+    let session = parse_oauth_token_response(status, &bytes, None)?;
     save_session_to_path(&session_file_path(), &session)?;
     Ok(session)
 }
@@ -200,33 +243,7 @@ pub async fn refresh_session(http: &Client, existing: &EpicSession) -> Result<Ep
 
     let status = resp.status();
     let bytes = resp.bytes().await?;
-    let payload: OAuthTokenResponse = serde_json::from_slice(&bytes)?;
-    if !status.is_success() {
-        let msg = payload
-            .error_message
-            .or(payload.error)
-            .unwrap_or_else(|| format!("HTTP {status}"));
-        return Err(CoreError::Auth(format!("token refresh failed: {msg}")));
-    }
-
-    let access_token = payload
-        .access_token
-        .ok_or_else(|| CoreError::Auth("missing access_token on refresh".to_string()))?;
-    let refresh_token = payload
-        .refresh_token
-        .unwrap_or_else(|| existing.refresh_token.clone());
-
-    let updated = EpicSession {
-        access_token,
-        refresh_token,
-        account_id: payload
-            .account_id
-            .unwrap_or_else(|| existing.account_id.clone()),
-        display_name: payload
-            .display_name
-            .unwrap_or_else(|| existing.display_name.clone()),
-        expires_at_unix: now_unix().saturating_add(payload.expires_in.unwrap_or(7200)),
-    };
+    let updated = parse_oauth_token_response(status, &bytes, Some(existing))?;
     save_session_to_path(&session_file_path(), &updated)?;
     Ok(updated)
 }
@@ -241,17 +258,16 @@ pub async fn ensure_valid_session(http: &Client) -> Result<EpicSession> {
     Ok(sess)
 }
 
-pub fn safe_status_summary() -> String {
-    match load_session_from_disk() {
+pub fn status_summary_from_session(sess: Option<&EpicSession>, now: u64) -> String {
+    match sess {
         Some(sess) => {
             let user = if !sess.display_name.is_empty() {
-                sess.display_name
+                sess.display_name.as_str()
             } else if !sess.account_id.is_empty() {
-                sess.account_id
+                sess.account_id.as_str()
             } else {
-                "authenticated".to_string()
+                "authenticated"
             };
-            let now = now_unix();
             if sess.expires_at_unix > 0 && now >= sess.expires_at_unix {
                 format!("session present (refresh needed, account: {user})")
             } else {
@@ -259,5 +275,155 @@ pub fn safe_status_summary() -> String {
             }
         }
         None => "unconfigured (run 'gamectl epic auth')".to_string(),
+    }
+}
+
+pub fn safe_status_summary() -> String {
+    status_summary_from_session(load_session_from_disk().as_ref(), now_unix())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_url_and_basic_header_are_valid() {
+        let url = epic_auth_url();
+        assert!(url.contains(EPIC_CLIENT_ID));
+        assert!(url.contains("responseType=code"));
+
+        let header = basic_auth_header();
+        let encoded = header.strip_prefix("Basic ").expect("Basic prefix");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .expect("valid base64");
+        let creds = String::from_utf8(decoded).expect("utf8");
+        assert_eq!(creds, format!("{EPIC_CLIENT_ID}:{EPIC_CLIENT_SECRET}"));
+    }
+
+    #[test]
+    fn save_session_writes_atomic_0600_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("nested").join("epic_auth.json");
+        let sess = EpicSession {
+            access_token: "tok-123".to_string(),
+            refresh_token: "ref-456".to_string(),
+            account_id: "acct-1".to_string(),
+            display_name: "PlayerOne".to_string(),
+            expires_at_unix: 9_999_999_999,
+        };
+        save_session_to_path(&target, &sess).expect("save session");
+        assert!(target.is_file());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&target)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let tmp_leftovers: Vec<_> = std::fs::read_dir(target.parent().expect("parent"))
+            .expect("readdir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(tmp_leftovers.is_empty());
+
+        let loaded: EpicSession =
+            serde_json::from_str(&std::fs::read_to_string(&target).expect("read")).expect("json");
+        assert_eq!(loaded.access_token, "tok-123");
+        assert_eq!(loaded.display_name, "PlayerOne");
+    }
+
+    #[test]
+    fn status_summary_covers_all_states() {
+        assert_eq!(
+            status_summary_from_session(None, 100),
+            "unconfigured (run 'gamectl epic auth')"
+        );
+
+        let mut sess = EpicSession {
+            access_token: "a".to_string(),
+            refresh_token: "r".to_string(),
+            account_id: "id-9".to_string(),
+            display_name: "Alice".to_string(),
+            expires_at_unix: 500,
+        };
+        assert_eq!(
+            status_summary_from_session(Some(&sess), 100),
+            "session present (native engine, account: Alice)"
+        );
+        assert_eq!(
+            status_summary_from_session(Some(&sess), 500),
+            "session present (refresh needed, account: Alice)"
+        );
+
+        sess.display_name.clear();
+        assert_eq!(
+            status_summary_from_session(Some(&sess), 100),
+            "session present (native engine, account: id-9)"
+        );
+
+        sess.account_id.clear();
+        assert_eq!(
+            status_summary_from_session(Some(&sess), 100),
+            "session present (native engine, account: authenticated)"
+        );
+    }
+
+    #[test]
+    fn parse_oauth_token_response_handles_exchange_refresh_and_errors() {
+        let ok_body = br#"{"access_token":"acc1","refresh_token":"ref1","account_id":"aid","displayName":"Bob","expires_in":3600}"#;
+        let parsed = parse_oauth_token_response(reqwest::StatusCode::OK, ok_body, None)
+            .expect("exchange ok");
+        assert_eq!(parsed.access_token, "acc1");
+        assert_eq!(parsed.refresh_token, "ref1");
+        assert_eq!(parsed.account_id, "aid");
+        assert_eq!(parsed.display_name, "Bob");
+
+        let refresh_body = br#"{"access_token":"acc2","expires_in":3600}"#;
+        let refreshed =
+            parse_oauth_token_response(reqwest::StatusCode::OK, refresh_body, Some(&parsed))
+                .expect("refresh ok");
+        assert_eq!(refreshed.access_token, "acc2");
+        assert_eq!(refreshed.refresh_token, "ref1");
+        assert_eq!(refreshed.display_name, "Bob");
+        assert_eq!(refreshed.account_id, "aid");
+
+        let err_body = br#"{"errorMessage":"invalid code"}"#;
+        let err = parse_oauth_token_response(reqwest::StatusCode::BAD_REQUEST, err_body, None)
+            .expect_err("should fail");
+        assert!(err.to_string().contains("invalid code"));
+
+        let no_access = br#"{"refresh_token":"ref1"}"#;
+        assert!(parse_oauth_token_response(reqwest::StatusCode::OK, no_access, None).is_err());
+
+        let no_refresh = br#"{"access_token":"acc1"}"#;
+        assert!(parse_oauth_token_response(reqwest::StatusCode::OK, no_refresh, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn auth_input_validation_rejects_empty_code_and_refresh_token() {
+        let http = Client::new();
+        let code_err = exchange_authorization_code(&http, "   ")
+            .await
+            .expect_err("empty code must fail");
+        assert!(matches!(code_err, CoreError::InvalidInput(_)));
+
+        let sess = EpicSession {
+            access_token: "acc".to_string(),
+            refresh_token: "  ".to_string(),
+            account_id: String::new(),
+            display_name: String::new(),
+            expires_at_unix: 0,
+        };
+        let ref_err = refresh_session(&http, &sess)
+            .await
+            .expect_err("empty refresh_token must fail");
+        assert!(matches!(ref_err, CoreError::Auth(_)));
     }
 }

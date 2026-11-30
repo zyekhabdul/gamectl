@@ -122,6 +122,25 @@ pub async fn fetch_platform_assets(
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+pub fn parse_catalog_item_metadata(val: &Value, item_id: &str) -> Option<(String, String, usize)> {
+    let item = val.get(item_id)?;
+    let title = item
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let dev = item
+        .get("developer")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let dlc_count = item
+        .get("dlcItemList")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    Some((title, dev, dlc_count))
+}
+
 pub async fn fetch_catalog_item_title(
     http: &Client,
     session: &EpicSession,
@@ -142,36 +161,16 @@ pub async fn fetch_catalog_item_title(
     }
     let bytes = resp.bytes().await.ok()?;
     let val: Value = serde_json::from_slice(&bytes).ok()?;
-    let item = val.get(item_id)?;
-    let title = item
-        .get("title")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let dev = item
-        .get("developer")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let dlc_count = item
-        .get("dlcItemList")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
-    Some((title, dev, dlc_count))
+    parse_catalog_item_metadata(&val, item_id)
 }
 
-pub async fn build_catalog_list(
-    http: &Client,
-    session: &EpicSession,
-) -> Result<Vec<CatalogSummaryRow>> {
-    let (win_assets, lib_items) = tokio::try_join!(
-        fetch_platform_assets(http, session, "Windows"),
-        fetch_library_items(http, session)
-    )?;
-
+pub fn merge_catalog_rows(
+    win_assets: Vec<AssetEntry>,
+    lib_items: &[LibraryItem],
+) -> Vec<CatalogSummaryRow> {
     let mut lib_by_key: HashMap<(String, String), &LibraryItem> = HashMap::new();
     let mut lib_by_app: HashMap<&str, &LibraryItem> = HashMap::new();
-    for item in &lib_items {
+    for item in lib_items {
         lib_by_key.insert((item.namespace.clone(), item.catalog_item_id.clone()), item);
         if let Some(ref an) = item.app_name {
             lib_by_app.insert(an.as_str(), item);
@@ -199,43 +198,21 @@ pub async fn build_catalog_list(
             asset_infos,
         });
     }
-    Ok(rows)
+    rows
 }
 
-pub async fn resolve_manifest_target(
+pub async fn build_catalog_list(
     http: &Client,
     session: &EpicSession,
-    app_name: &str,
-    platform: &str,
-) -> Result<ManifestTarget> {
-    let assets = fetch_platform_assets(http, session, platform).await?;
-    let asset = assets
-        .into_iter()
-        .find(|a| a.app_name == app_name)
-        .ok_or_else(|| {
-            CoreError::Api(format!(
-                "app '{app_name}' not found in Epic account entitlements for {platform}"
-            ))
-        })?;
+) -> Result<Vec<CatalogSummaryRow>> {
+    let (win_assets, lib_items) = tokio::try_join!(
+        fetch_platform_assets(http, session, "Windows"),
+        fetch_library_items(http, session)
+    )?;
+    Ok(merge_catalog_rows(win_assets, &lib_items))
+}
 
-    let v2_url = format!(
-        "{LAUNCHER_HOST}/launcher/api/public/assets/v2/platform/{platform}/namespace/{}/catalogItem/{}/app/{}/label/Live",
-        asset.namespace, asset.catalog_item_id, asset.app_name
-    );
-    let resp = http
-        .get(&v2_url)
-        .bearer_auth(&session.access_token)
-        .send()
-        .await?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(CoreError::Api(format!(
-            "manifest v2 query failed for '{app_name}': HTTP {status}"
-        )));
-    }
-
-    let bytes = resp.bytes().await?;
-    let v2_json: Value = serde_json::from_slice(&bytes)?;
+pub fn parse_v2_manifest_target(asset: AssetEntry, v2_json: &Value) -> Result<ManifestTarget> {
     let elements = v2_json
         .get("elements")
         .and_then(Value::as_array)
@@ -317,4 +294,163 @@ pub async fn resolve_manifest_target(
         catalog_item_id: asset.catalog_item_id,
         build_version: asset.build_version,
     })
+}
+
+pub async fn resolve_manifest_target(
+    http: &Client,
+    session: &EpicSession,
+    app_name: &str,
+    platform: &str,
+) -> Result<ManifestTarget> {
+    let assets = fetch_platform_assets(http, session, platform).await?;
+    let asset = assets
+        .into_iter()
+        .find(|a| a.app_name == app_name)
+        .ok_or_else(|| {
+            CoreError::Api(format!(
+                "app '{app_name}' not found in Epic account entitlements for {platform}"
+            ))
+        })?;
+
+    let v2_url = format!(
+        "{LAUNCHER_HOST}/launcher/api/public/assets/v2/platform/{platform}/namespace/{}/catalogItem/{}/app/{}/label/Live",
+        asset.namespace, asset.catalog_item_id, asset.app_name
+    );
+    let resp = http
+        .get(&v2_url)
+        .bearer_auth(&session.access_token)
+        .send()
+        .await?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(CoreError::Api(format!(
+            "manifest v2 query failed for '{app_name}': HTTP {status}"
+        )));
+    }
+
+    let bytes = resp.bytes().await?;
+    let v2_json: Value = serde_json::from_slice(&bytes)?;
+    parse_v2_manifest_target(asset, &v2_json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_asset(app: &str, ns: &str, cat: &str) -> AssetEntry {
+        AssetEntry {
+            app_name: app.to_string(),
+            namespace: ns.to_string(),
+            catalog_item_id: cat.to_string(),
+            build_version: "1.0.0".to_string(),
+            metadata: Value::Null,
+        }
+    }
+
+    #[test]
+    fn merge_catalog_rows_resolves_titles_and_fallbacks() {
+        let assets = vec![
+            sample_asset("AppKeyMatch", "ns1", "cat1"),
+            sample_asset("AppNameMatch", "ns2", "cat2"),
+            sample_asset("AppNoSandbox", "ns3", "cat3"),
+        ];
+        let lib = vec![
+            LibraryItem {
+                namespace: "ns1".to_string(),
+                catalog_item_id: "cat1".to_string(),
+                app_name: None,
+                sandbox_name: "By Namespace Key".to_string(),
+            },
+            LibraryItem {
+                namespace: "other".to_string(),
+                catalog_item_id: "other".to_string(),
+                app_name: Some("AppNameMatch".to_string()),
+                sandbox_name: "By App Name".to_string(),
+            },
+            LibraryItem {
+                namespace: "ns3".to_string(),
+                catalog_item_id: "cat3".to_string(),
+                app_name: Some("AppNoSandbox".to_string()),
+                sandbox_name: String::new(),
+            },
+        ];
+
+        let rows = merge_catalog_rows(assets, &lib);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].app_title, "By Namespace Key");
+        assert_eq!(rows[1].app_title, "By App Name");
+        assert_eq!(rows[2].app_title, "AppNoSandbox");
+        assert!(rows[0].asset_infos.contains_key("Windows"));
+    }
+
+    #[test]
+    fn parse_catalog_item_metadata_extracts_fields_or_none() {
+        let json = serde_json::json!({
+            "cat1": {
+                "title": "Celeste",
+                "developer": "Maddy Makes Games",
+                "dlcItemList": [{}, {}]
+            }
+        });
+        assert_eq!(
+            parse_catalog_item_metadata(&json, "cat1"),
+            Some(("Celeste".to_string(), "Maddy Makes Games".to_string(), 2))
+        );
+        assert_eq!(parse_catalog_item_metadata(&json, "missing"), None);
+    }
+
+    #[test]
+    fn parse_v2_manifest_target_handles_params_urls_and_errors() {
+        let asset = sample_asset("Hades", "ns", "cat");
+        let v2 = serde_json::json!({
+            "elements": [{
+                "manifests": [
+                    {
+                        "uri": "https://cdn1.example.com/Builds/Hades/abc.manifest",
+                        "queryParams": [
+                            {"name": "token", "value": "xyz"},
+                            {"name": "exp", "value": "999"}
+                        ]
+                    },
+                    {
+                        "uri": "https://cdn2.example.com/Builds/Hades/abc.manifest"
+                    },
+                    {
+                        "uri": "https://cdn1.example.com/Builds/Hades/dup.manifest"
+                    }
+                ]
+            }]
+        });
+        let target = parse_v2_manifest_target(asset.clone(), &v2).expect("valid v2");
+        assert_eq!(
+            target.manifest_url,
+            "https://cdn1.example.com/Builds/Hades/abc.manifest?token=xyz&exp=999"
+        );
+        assert_eq!(
+            target.base_urls,
+            vec![
+                "https://cdn1.example.com".to_string(),
+                "https://cdn2.example.com".to_string()
+            ]
+        );
+        assert_eq!(target.cloud_dir, "/Builds/Hades");
+
+        let no_builds = serde_json::json!({
+            "elements": [{
+                "cloudDir": "CustomCloud",
+                "manifests": [{"uri": "https://mirror.example.com/static.manifest?v=1", "queryParams": [{"name": "a", "value": "b"}]}]
+            }]
+        });
+        let fallback_target =
+            parse_v2_manifest_target(asset.clone(), &no_builds).expect("fallback");
+        assert_eq!(
+            fallback_target.manifest_url,
+            "https://mirror.example.com/static.manifest?v=1&a=b"
+        );
+        assert_eq!(fallback_target.cloud_dir, "CustomCloud");
+        assert_eq!(fallback_target.base_urls.len(), 2);
+
+        let missing_elements = serde_json::json!({});
+        assert!(parse_v2_manifest_target(asset, &missing_elements).is_err());
+    }
 }
