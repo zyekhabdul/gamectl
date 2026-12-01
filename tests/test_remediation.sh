@@ -6023,6 +6023,7 @@ else:
     prompt_marker = b"Authorization code:"
 
 script = (
+    'export GAMECTL_NO_BROWSER=1 GAMECTL_NO_CLIPBOARD=1\n'
     f'source "{repo}/src/core/12_tui_primitives.sh"\n'
     f'tui_exec_interactive "Abort Test" bash -c "{target_cmd.replace(chr(34), chr(92) + chr(34))}"\n'
     'echo "WRAP_RC=$?"\n'
@@ -6087,6 +6088,123 @@ assert "WRAP_RC=130" in text, f"missing WRAP_RC=130:\n{text}"
 PY
 }
 run_test "Interactive TTY Passthrough Ctrl+C Abort Contract (SIGINT)" test_tui_exec_interactive_ctrl_c_abort_contract
+
+# Test 65: Guided OAuth UX — Heroic auto-import + safe PTY clipboard auto-capture
+test_guided_oauth_clipboard_and_heroic_import_contract() {
+    python3 - "$REPO_ROOT" <<'PY' || exit 1
+import os, pty, select, shutil, subprocess, sys, tempfile, time
+
+repo = sys.argv[1]
+core_bin = os.path.join(repo, "bin", "gamectl-core")
+assert os.path.isfile(core_bin) and os.access(core_bin, os.X_OK), "bin/gamectl-core missing"
+
+tmp = tempfile.mkdtemp(prefix="gamectl_wp46_auth_")
+try:
+    xdg = os.path.join(tmp, "xdg")
+    heroic_epic_dir = os.path.join(xdg, "heroic", "legendaryConfig", "legendary")
+    heroic_gog_dir = os.path.join(xdg, "heroic", "gog_store")
+    os.makedirs(heroic_epic_dir, exist_ok=True)
+    os.makedirs(heroic_gog_dir, exist_ok=True)
+
+    with open(os.path.join(heroic_epic_dir, "user.json"), "w") as fh:
+        fh.write('{"access_token":"TOK_H","refresh_token":"REF_H","account_id":"aidH","displayName":"HeroicPlayer"}\n')
+    with open(os.path.join(heroic_gog_dir, "auth.json"), "w") as fh:
+        fh.write('{"46899977096215655":{"access_token":"G_TOK","refresh_token":"G_REF","user_id":"777888","loginTime":9999999999,"expires_in":3600}}\n')
+
+    env_heroic = dict(os.environ)
+    env_heroic["XDG_CONFIG_HOME"] = xdg
+    env_heroic["HOME"] = os.path.join(tmp, "home")
+    for k in ("GAMECTL_EPIC_AUTH_FILE", "GAMECTL_GOG_AUTH_FILE", "LEGENDARY_CONFIG_PATH", "GAMECTL_GOGDL_AUTH_FILE"):
+        env_heroic.pop(k, None)
+
+    ep = subprocess.run([core_bin, "epic", "status"], env=env_heroic, capture_output=True, text=True, check=True)
+    assert "HeroicPlayer" in ep.stdout, f"Heroic Epic status mismatch: {ep.stdout}"
+    gg = subprocess.run([core_bin, "gog", "status"], env=env_heroic, capture_output=True, text=True, check=True)
+    assert "777888" in gg.stdout, f"Heroic GOG status mismatch: {gg.stdout}"
+
+    bash_probe = (
+        f'source "{repo}/src/stores/00_store_interface.sh"; '
+        f'source "{repo}/src/stores/20_store_gog.sh"; '
+        f'source "{repo}/src/stores/30_store_epic.sh"; '
+        '_epic_auth_session_present && _gog_auth_session_present'
+    )
+    bp = subprocess.run(["bash", "-c", bash_probe], env=env_heroic, capture_output=True, text=True)
+    assert bp.returncode == 0, f"Bash Heroic session probes failed: rc={bp.returncode} {bp.stderr}"
+
+    # Part 2: Clipboard watcher ignores arbitrary passwords and captures valid Epic JSON
+    mock_bin = os.path.join(tmp, "bin")
+    os.makedirs(mock_bin, exist_ok=True)
+    clip_state = os.path.join(tmp, "clip.txt")
+    with open(clip_state, "w") as fh:
+        fh.write("MySuperSecretPassword!")
+    wl_paste = os.path.join(mock_bin, "wl-paste")
+    with open(wl_paste, "w") as fh:
+        fh.write(f'#!/usr/bin/env bash\ncat "{clip_state}"\n')
+    os.chmod(wl_paste, 0o755)
+
+    env_clip = dict(env_heroic)
+    env_clip["PATH"] = mock_bin + os.pathsep + env_clip.get("PATH", "")
+    env_clip["WAYLAND_DISPLAY"] = "wayland-mock"
+    env_clip["GAMECTL_NO_BROWSER"] = "1"
+    env_clip.pop("GAMECTL_NO_CLIPBOARD", None)
+
+    master, slave = pty.openpty()
+    proc = subprocess.Popen(
+        [core_bin, "epic", "auth"],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env=env_clip,
+        close_fds=True,
+        start_new_session=True,
+    )
+    os.close(slave)
+
+    out = b""
+    swapped_clip = False
+    t0 = time.time()
+    # Stay alive briefly with password in clipboard (must NOT trigger), then swap to Epic JSON
+    while time.time() - t0 < 12.0:
+        r, _, _ = select.select([master], [], [], 0.05)
+        if r:
+            try:
+                chunk = os.read(master, 4096)
+                if not chunk:
+                    break
+                out += chunk
+            except OSError:
+                break
+        if not swapped_clip and b"Authorization code:" in out:
+            time.sleep(0.55)
+            assert b"terdeteksi otomatis dari clipboard" not in out, "password falsely triggered clipboard capture!"
+            with open(clip_state, "w") as fh:
+                fh.write('{"warning":"do not share","authorizationCode":"mockclipcode123","sid":null}')
+            swapped_clip = True
+        if proc.poll() is not None:
+            while select.select([master], [], [], 0.05)[0]:
+                try:
+                    more = os.read(master, 4096)
+                    if not more:
+                        break
+                    out += more
+                except OSError:
+                    break
+            break
+
+    os.close(master)
+    text = out.decode("utf-8", "replace")
+    if proc.poll() is None:
+        proc.kill()
+        print("FAIL: clipboard auto-capture hung:\n" + text, file=sys.stderr)
+        sys.exit(1)
+
+    assert "Langkah mudah:" in text, f"missing guided prompt:\n{text}"
+    assert "terdeteksi otomatis dari clipboard" in text, f"missing clipboard detection log:\n{text}"
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
+PY
+}
+run_test "Guided OAuth Browser, Clipboard Auto-Watch & Heroic Import Contract" test_guided_oauth_clipboard_and_heroic_import_contract
 
 echo
 if [ "$FAILED_TESTS" -eq 0 ] && [ "$TOTAL_TESTS" -gt 0 ]; then
