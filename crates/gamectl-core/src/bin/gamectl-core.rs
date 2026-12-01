@@ -1,13 +1,14 @@
-use std::io::BufRead as _;
+use std::io::{BufRead as _, IsTerminal as _};
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{ExitCode, Stdio};
 
 use reqwest::Client;
 
 use gamectl_core::api::{build_catalog_list, fetch_catalog_item_title, resolve_manifest_target};
 use gamectl_core::auth::{
     EpicSession, ensure_valid_session, epic_auth_url, exchange_authorization_code,
-    load_session_from_disk, safe_status_summary, save_session_to_path, session_file_path,
+    extract_epic_code_from_clipboard, load_session_from_disk, safe_status_summary,
+    save_session_to_path, session_file_path,
 };
 use gamectl_core::download::download_and_install;
 use gamectl_core::gog::api::{
@@ -15,8 +16,9 @@ use gamectl_core::gog::api::{
     fetch_secure_link, meta_manifest_cdn_url, normalize_gog_os,
 };
 use gamectl_core::gog::auth::{
-    GogSession, ensure_valid_gog_session, exchange_gog_code, gog_auth_url, gog_session_file_path,
-    load_gog_session_from_disk, safe_gog_status_summary, save_gog_session_to_path,
+    GogSession, ensure_valid_gog_session, exchange_gog_code, extract_gog_code_from_clipboard,
+    gog_auth_url, gog_session_file_path, load_gog_session_from_disk, safe_gog_status_summary,
+    save_gog_session_to_path,
 };
 use gamectl_core::gog::download::{download_and_install_v2, download_installer_file};
 use gamectl_core::gog::manifest::{
@@ -84,6 +86,138 @@ fn build_http() -> Result<Client> {
         )
         .connect_timeout(std::time::Duration::from_secs(15))
         .build()?)
+}
+
+fn env_nonempty(name: &str) -> bool {
+    std::env::var(name)
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
+}
+
+fn command_exists(cmd: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| {
+        let candidate = dir.join(cmd);
+        candidate.is_file()
+    })
+}
+
+fn try_open_browser(url: &str) -> bool {
+    if env_nonempty("GAMECTL_NO_BROWSER")
+        || !std::io::stdin().is_terminal()
+        || (!env_nonempty("DISPLAY") && !env_nonempty("WAYLAND_DISPLAY"))
+    {
+        return false;
+    }
+    std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
+}
+
+#[derive(Clone, Copy)]
+enum ClipboardTool {
+    WlPaste,
+    Xclip,
+    Xsel,
+}
+
+fn detect_clipboard_tool() -> Option<ClipboardTool> {
+    if env_nonempty("GAMECTL_NO_CLIPBOARD") {
+        return None;
+    }
+    if env_nonempty("WAYLAND_DISPLAY") && command_exists("wl-paste") {
+        Some(ClipboardTool::WlPaste)
+    } else if env_nonempty("DISPLAY") && command_exists("xclip") {
+        Some(ClipboardTool::Xclip)
+    } else if env_nonempty("DISPLAY") && command_exists("xsel") {
+        Some(ClipboardTool::Xsel)
+    } else {
+        None
+    }
+}
+
+fn read_clipboard(tool: ClipboardTool) -> Option<String> {
+    let mut cmd = match tool {
+        ClipboardTool::WlPaste => {
+            let mut c = std::process::Command::new("wl-paste");
+            c.arg("--no-newline");
+            c
+        }
+        ClipboardTool::Xclip => {
+            let mut c = std::process::Command::new("xclip");
+            c.args(["-o", "-selection", "clipboard"]);
+            c
+        }
+        ClipboardTool::Xsel => {
+            let mut c = std::process::Command::new("xsel");
+            c.args(["--clipboard", "--output"]);
+            c
+        }
+    };
+    let out = cmd
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8(out.stdout).ok()
+}
+
+async fn prompt_code_with_clipboard<F>(
+    prompt_label: &str,
+    extractor: F,
+    clipboard_tool: Option<ClipboardTool>,
+) -> Result<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let initial_clip = clipboard_tool.and_then(read_clipboard).unwrap_or_default();
+
+    eprint!("{prompt_label}");
+    let _ = std::io::Write::flush(&mut std::io::stderr());
+
+    let (tx, mut rx) = tokio::sync::oneshot::channel::<std::io::Result<String>>();
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        let mut line = String::new();
+        let res = stdin.lock().read_line(&mut line).map(|_| line);
+        let _ = tx.send(res);
+    });
+
+    let Some(tool) = clipboard_tool else {
+        let line = rx.await.map_err(|_| {
+            CoreError::Io(std::io::Error::other("stdin reader closed unexpectedly"))
+        })??;
+        return Ok(line.trim().to_string());
+    };
+
+    loop {
+        tokio::select! {
+            res = &mut rx => {
+                let line = res.map_err(|_| {
+                    CoreError::Io(std::io::Error::other("stdin reader closed unexpectedly"))
+                })??;
+                return Ok(line.trim().to_string());
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(400)) => {
+                if let Some(clip) = read_clipboard(tool)
+                    && clip != initial_clip
+                    && let Some(found) = extractor(&clip)
+                {
+                    println!("\n[INFO] Kode login terdeteksi otomatis dari clipboard. Memproses...");
+                    return Ok(found);
+                }
+            }
+        }
+    }
 }
 
 async fn handle_epic(args: &[String]) -> Result<()> {
@@ -155,14 +289,35 @@ async fn cmd_epic_auth(http: &Client, args: &[String]) -> Result<()> {
     }
 
     if code.is_empty() {
-        println!("Open this URL in your browser and paste the 'authorizationCode' (or full JSON):");
-        println!("  {}", epic_auth_url());
-        eprint!("Authorization code: ");
-        let _ = std::io::Write::flush(&mut std::io::stderr());
-        let stdin = std::io::stdin();
-        let mut line = String::new();
-        stdin.lock().read_line(&mut line)?;
-        code = line.trim().to_string();
+        let url = epic_auth_url();
+        let clipboard_tool = detect_clipboard_tool();
+        println!("=== Login Epic Games ===");
+        if try_open_browser(&url) {
+            println!("[INFO] Browser dibuka otomatis. (Jika tidak terbuka, buka link di bawah)");
+        } else {
+            println!("[INFO] Buka link berikut di browser Anda:");
+        }
+        println!("  {url}\n");
+        println!("Langkah mudah:");
+        println!("  1. Login ke akun Epic Games di browser.");
+        println!(
+            "  2. Setelah muncul halaman teks {{ \"warning\": ... }}, tekan Ctrl+A lalu Ctrl+C."
+        );
+        if clipboard_tool.is_some() {
+            println!(
+                "  3. Kembali ke sini -- kode otomatis terdeteksi (atau paste manual lalu Enter).\n"
+            );
+        } else {
+            println!(
+                "  3. Paste teks tersebut (Ctrl+Shift+V) ke prompt di bawah lalu tekan Enter.\n"
+            );
+        }
+        code = prompt_code_with_clipboard(
+            "Authorization code: ",
+            extract_epic_code_from_clipboard,
+            clipboard_tool,
+        )
+        .await?;
     }
 
     let sess = exchange_authorization_code(http, &code).await?;
@@ -431,13 +586,33 @@ async fn cmd_gog_auth(http: &Client, args: &[String]) -> Result<()> {
     }
 
     if code.is_empty() {
-        println!("Open this URL in your browser and paste the final redirect URL or 'code' value:");
-        println!("  {}", gog_auth_url());
-        eprint!("GOG code or redirect URL: ");
-        let stdin = std::io::stdin();
-        let mut line = String::new();
-        stdin.lock().read_line(&mut line)?;
-        code = line.trim().to_string();
+        let url = gog_auth_url();
+        let clipboard_tool = detect_clipboard_tool();
+        println!("=== Login GOG Galaxy ===");
+        if try_open_browser(&url) {
+            println!("[INFO] Browser dibuka otomatis. (Jika tidak terbuka, buka link di bawah)");
+        } else {
+            println!("[INFO] Buka link berikut di browser Anda:");
+        }
+        println!("  {url}\n");
+        println!("Langkah mudah:");
+        println!("  1. Login ke akun GOG di browser sampai halaman kosong 'on_login_success'.");
+        println!("  2. Klik address bar (Ctrl+L) lalu salin seluruh link-nya (Ctrl+C).");
+        if clipboard_tool.is_some() {
+            println!(
+                "  3. Kembali ke sini -- kode otomatis terdeteksi (atau paste manual lalu Enter).\n"
+            );
+        } else {
+            println!(
+                "  3. Paste link tersebut (Ctrl+Shift+V) ke prompt di bawah lalu tekan Enter.\n"
+            );
+        }
+        code = prompt_code_with_clipboard(
+            "GOG code or redirect URL: ",
+            extract_gog_code_from_clipboard,
+            clipboard_tool,
+        )
+        .await?;
     }
 
     let sess = exchange_gog_code(http, &code).await?;

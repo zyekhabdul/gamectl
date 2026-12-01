@@ -76,6 +76,14 @@ pub fn extract_auth_code(raw: &str) -> Result<String> {
     Ok(code.to_string())
 }
 
+pub fn extract_gog_code_from_clipboard(clip: &str) -> Option<String> {
+    let trimmed = clip.trim();
+    if !(trimmed.contains("on_login_success") && trimmed.contains("code=")) {
+        return None;
+    }
+    extract_auth_code(trimmed).ok()
+}
+
 pub fn gog_session_file_path() -> PathBuf {
     if let Ok(override_path) = std::env::var("GAMECTL_GOG_AUTH_FILE")
         && !override_path.trim().is_empty()
@@ -162,8 +170,56 @@ fn parse_session_json(raw: &str) -> Option<GogSession> {
     })
 }
 
+pub fn heroic_gog_paths_from(
+    has_override: bool,
+    xdg: Option<&str>,
+    home: Option<&str>,
+) -> Vec<PathBuf> {
+    if has_override {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    if let Some(xdg_dir) = xdg.map(str::trim).filter(|s| !s.is_empty()) {
+        paths.push(
+            PathBuf::from(xdg_dir)
+                .join("heroic")
+                .join("gog_store")
+                .join("auth.json"),
+        );
+    } else if let Some(home_dir) = home.map(str::trim).filter(|s| !s.is_empty()) {
+        paths.push(
+            PathBuf::from(home_dir)
+                .join(".config")
+                .join("heroic")
+                .join("gog_store")
+                .join("auth.json"),
+        );
+        paths.push(
+            PathBuf::from(home_dir)
+                .join(".var")
+                .join("app")
+                .join("com.heroicgameslauncher.hgl")
+                .join("config")
+                .join("heroic")
+                .join("gog_store")
+                .join("auth.json"),
+        );
+    }
+    paths
+}
+
+pub fn heroic_gog_auth_file_paths() -> Vec<PathBuf> {
+    let has_override = std::env::var("GAMECTL_GOG_AUTH_FILE")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    heroic_gog_paths_from(has_override, xdg.as_deref(), home.as_deref())
+}
+
 pub fn load_gog_session_from_disk() -> Option<GogSession> {
-    let candidates = [gog_session_file_path(), gogdl_auth_file_path()];
+    let mut candidates = vec![gog_session_file_path(), gogdl_auth_file_path()];
+    candidates.extend(heroic_gog_auth_file_paths());
     for path in candidates {
         if let Ok(raw) = std::fs::read_to_string(&path)
             && let Some(sess) = parse_session_json(&raw)
@@ -398,5 +454,36 @@ mod tests {
         assert_eq!(from_gogdl.refresh_token, "GDL_R");
         assert_eq!(from_gogdl.user_id, "555");
         assert_eq!(from_gogdl.expires_at_unix, 1_700_003_600);
+    }
+
+    #[test]
+    fn extract_gog_code_from_clipboard_and_heroic_paths() {
+        assert_eq!(
+            extract_gog_code_from_clipboard(
+                "https://embed.gog.com/on_login_success?origin=client&code=GOG_CLIP_42"
+            )
+            .as_deref(),
+            Some("GOG_CLIP_42")
+        );
+        assert!(extract_gog_code_from_clipboard("MySuperSecretPassword!").is_none());
+        assert!(extract_gog_code_from_clipboard("https://evil.test/?code=GOG_CLIP_42").is_none());
+
+        assert!(heroic_gog_paths_from(true, Some("/tmp/xdg"), Some("/home/u")).is_empty());
+        assert_eq!(
+            heroic_gog_paths_from(false, Some("/tmp/xdg"), Some("/home/u")),
+            vec![PathBuf::from("/tmp/xdg/heroic/gog_store/auth.json")]
+        );
+        let home_paths = heroic_gog_paths_from(false, None, Some("/home/u"));
+        assert_eq!(home_paths.len(), 2);
+        assert_eq!(
+            home_paths[0],
+            PathBuf::from("/home/u/.config/heroic/gog_store/auth.json")
+        );
+        assert_eq!(
+            home_paths[1],
+            PathBuf::from(
+                "/home/u/.var/app/com.heroicgameslauncher.hgl/config/heroic/gog_store/auth.json"
+            )
+        );
     }
 }

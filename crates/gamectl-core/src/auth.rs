@@ -18,7 +18,7 @@ pub struct EpicSession {
     pub refresh_token: String,
     #[serde(default)]
     pub account_id: String,
-    #[serde(default)]
+    #[serde(default, alias = "displayName")]
     pub display_name: String,
     #[serde(default)]
     pub expires_at_unix: u64,
@@ -106,6 +106,16 @@ pub fn extract_epic_auth_code(raw: &str) -> Result<String> {
     Ok(extracted)
 }
 
+pub fn extract_epic_code_from_clipboard(clip: &str) -> Option<String> {
+    let trimmed = clip.trim();
+    let looks_like_epic = (trimmed.starts_with('{') && trimmed.contains("\"authorizationCode\""))
+        || (trimmed.contains("localhost/launcher/authorized") && trimmed.contains("code="));
+    if !looks_like_epic {
+        return None;
+    }
+    extract_epic_auth_code(trimmed).ok()
+}
+
 pub fn default_config_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
         && !xdg.trim().is_empty()
@@ -151,6 +161,56 @@ pub fn legendary_user_file_path() -> PathBuf {
     PathBuf::from(".config").join("legendary").join("user.json")
 }
 
+pub fn heroic_epic_paths_from(
+    has_override: bool,
+    xdg: Option<&str>,
+    home: Option<&str>,
+) -> Vec<PathBuf> {
+    if has_override {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    if let Some(xdg_dir) = xdg.map(str::trim).filter(|s| !s.is_empty()) {
+        paths.push(
+            PathBuf::from(xdg_dir)
+                .join("heroic")
+                .join("legendaryConfig")
+                .join("legendary")
+                .join("user.json"),
+        );
+    } else if let Some(home_dir) = home.map(str::trim).filter(|s| !s.is_empty()) {
+        paths.push(
+            PathBuf::from(home_dir)
+                .join(".config")
+                .join("heroic")
+                .join("legendaryConfig")
+                .join("legendary")
+                .join("user.json"),
+        );
+        paths.push(
+            PathBuf::from(home_dir)
+                .join(".var")
+                .join("app")
+                .join("com.heroicgameslauncher.hgl")
+                .join("config")
+                .join("heroic")
+                .join("legendaryConfig")
+                .join("legendary")
+                .join("user.json"),
+        );
+    }
+    paths
+}
+
+pub fn heroic_epic_user_file_paths() -> Vec<PathBuf> {
+    let has_override = std::env::var("GAMECTL_EPIC_AUTH_FILE")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    heroic_epic_paths_from(has_override, xdg.as_deref(), home.as_deref())
+}
+
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -165,7 +225,8 @@ fn basic_auth_header() -> String {
 }
 
 pub fn load_session_from_disk() -> Option<EpicSession> {
-    let candidates = [session_file_path(), legendary_user_file_path()];
+    let mut candidates = vec![session_file_path(), legendary_user_file_path()];
+    candidates.extend(heroic_epic_user_file_paths());
     for path in candidates {
         if let Ok(raw) = std::fs::read_to_string(&path)
             && let Ok(sess) = serde_json::from_str::<EpicSession>(&raw)
@@ -520,5 +581,52 @@ mod tests {
             .await
             .expect_err("empty refresh_token must fail");
         assert!(matches!(ref_err, CoreError::Auth(_)));
+    }
+
+    #[test]
+    fn extract_epic_code_from_clipboard_filters_strictly() {
+        let valid_json = r#"{"warning":"do not share","redirectUrl":"https://localhost/launcher/authorized?code=abc123","authorizationCode":"abc123","sid":null}"#;
+        assert_eq!(
+            extract_epic_code_from_clipboard(valid_json).as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(
+            extract_epic_code_from_clipboard("https://localhost/launcher/authorized?code=urltok9")
+                .as_deref(),
+            Some("urltok9")
+        );
+        assert!(extract_epic_code_from_clipboard("MySuperSecretPassword!").is_none());
+        assert!(extract_epic_code_from_clipboard("492817").is_none());
+        assert!(extract_epic_code_from_clipboard("https://example.com/?code=steal").is_none());
+        assert!(extract_epic_code_from_clipboard(r#"{"authorizationCode":null}"#).is_none());
+    }
+
+    #[test]
+    fn epic_session_deserializes_heroic_display_name_and_paths() {
+        let heroic_json = r#"{"access_token":"tokH","refresh_token":"refH","account_id":"aidH","displayName":"HeroicPlayer"}"#;
+        let sess: EpicSession = serde_json::from_str(heroic_json).expect("heroic user.json");
+        assert_eq!(sess.display_name, "HeroicPlayer");
+        assert_eq!(sess.expires_at_unix, 0);
+
+        assert!(heroic_epic_paths_from(true, Some("/tmp/xdg"), Some("/home/u")).is_empty());
+        let xdg_paths = heroic_epic_paths_from(false, Some("/tmp/xdg"), Some("/home/u"));
+        assert_eq!(
+            xdg_paths,
+            vec![PathBuf::from(
+                "/tmp/xdg/heroic/legendaryConfig/legendary/user.json"
+            )]
+        );
+        let home_paths = heroic_epic_paths_from(false, None, Some("/home/u"));
+        assert_eq!(home_paths.len(), 2);
+        assert_eq!(
+            home_paths[0],
+            PathBuf::from("/home/u/.config/heroic/legendaryConfig/legendary/user.json")
+        );
+        assert_eq!(
+            home_paths[1],
+            PathBuf::from(
+                "/home/u/.var/app/com.heroicgameslauncher.hgl/config/heroic/legendaryConfig/legendary/user.json"
+            )
+        );
     }
 }
