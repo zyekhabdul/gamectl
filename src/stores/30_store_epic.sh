@@ -29,8 +29,15 @@ _epic_resolve_cli() {
 }
 
 _epic_auth_session_present() {
-    local native_auth="${GAMECTL_EPIC_AUTH_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/gamectl/epic_auth.json}"
-    [ -s "$native_auth" ] || [ -s "$(_epic_config_dir)/user.json" ]
+    local xdg_cfg="${XDG_CONFIG_HOME:-$HOME/.config}"
+    if [ -n "${GAMECTL_EPIC_AUTH_FILE:-}" ]; then
+        [ -s "$GAMECTL_EPIC_AUTH_FILE" ] || [ -s "$(_epic_config_dir)/user.json" ]
+        return $?
+    fi
+    [ -s "$xdg_cfg/gamectl/epic_auth.json" ] \
+        || [ -s "$(_epic_config_dir)/user.json" ] \
+        || [ -s "$xdg_cfg/heroic/legendaryConfig/legendary/user.json" ] \
+        || { [ -z "${XDG_CONFIG_HOME:-}" ] && [ -s "$HOME/.var/app/com.heroicgameslauncher.hgl/config/heroic/legendaryConfig/legendary/user.json" ]; }
 }
 
 store_epic_available() { _epic_resolve_cli >/dev/null 2>&1; }

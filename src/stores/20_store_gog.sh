@@ -15,7 +15,15 @@ _gog_resolve_cli() {
 
 _gog_auth_session_present() {
     local xdg_cfg="${XDG_CONFIG_HOME:-$HOME/.config}"
-    [ -s "${GAMECTL_GOG_AUTH_FILE:-$xdg_cfg/gamectl/gog_auth.json}" ] || [ -s "${GAMECTL_GOGDL_AUTH_FILE:-$xdg_cfg/gogdl/auth.json}" ] || [ -s "$xdg_cfg/lgogdownloader/cookies.txt" ]
+    if [ -n "${GAMECTL_GOG_AUTH_FILE:-}" ]; then
+        [ -s "$GAMECTL_GOG_AUTH_FILE" ] || [ -s "${GAMECTL_GOGDL_AUTH_FILE:-$xdg_cfg/gogdl/auth.json}" ] || [ -s "$xdg_cfg/lgogdownloader/cookies.txt" ]
+        return $?
+    fi
+    [ -s "$xdg_cfg/gamectl/gog_auth.json" ] \
+        || [ -s "${GAMECTL_GOGDL_AUTH_FILE:-$xdg_cfg/gogdl/auth.json}" ] \
+        || [ -s "$xdg_cfg/lgogdownloader/cookies.txt" ] \
+        || [ -s "$xdg_cfg/heroic/gog_store/auth.json" ] \
+        || { [ -z "${XDG_CONFIG_HOME:-}" ] && [ -s "$HOME/.var/app/com.heroicgameslauncher.hgl/config/heroic/gog_store/auth.json" ]; }
 }
 
 store_gog_available() { _gog_resolve_cli >/dev/null 2>&1; }
