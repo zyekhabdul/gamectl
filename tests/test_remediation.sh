@@ -6092,13 +6092,14 @@ run_test "Interactive TTY Passthrough Ctrl+C Abort Contract (SIGINT)" test_tui_e
 # Test 65: Guided OAuth UX — Heroic auto-import + safe PTY clipboard auto-capture
 test_guided_oauth_clipboard_and_heroic_import_contract() {
     python3 - "$REPO_ROOT" <<'PY' || exit 1
-import os, pty, select, shutil, subprocess, sys, tempfile, time
+import http.server, json, os, pty, select, shutil, stat, subprocess, sys, tempfile, threading, time, urllib.parse
 
 repo = sys.argv[1]
 core_bin = os.path.join(repo, "bin", "gamectl-core")
 assert os.path.isfile(core_bin) and os.access(core_bin, os.X_OK), "bin/gamectl-core missing"
 
 tmp = tempfile.mkdtemp(prefix="gamectl_wp46_auth_")
+server = None
 try:
     xdg = os.path.join(tmp, "xdg")
     heroic_epic_dir = os.path.join(xdg, "heroic", "legendaryConfig", "legendary")
@@ -6131,7 +6132,39 @@ try:
     bp = subprocess.run(["bash", "-c", bash_probe], env=env_heroic, capture_output=True, text=True)
     assert bp.returncode == 0, f"Bash Heroic session probes failed: rc={bp.returncode} {bp.stderr}"
 
-    # Part 2: Clipboard watcher ignores arbitrary passwords and captures valid Epic JSON
+    # Part 2: Clipboard watcher ignores arbitrary passwords, captures valid Epic JSON, and completes offline OAuth
+    captured_codes = []
+
+    class OAuthMockHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            if self.path != "/account/api/oauth/token":
+                self.send_response(404)
+                self.end_headers()
+                return
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            body = self.rfile.read(length).decode("utf-8", "replace")
+            form = urllib.parse.parse_qs(body)
+            captured_codes.append(form.get("code", [""])[0])
+            payload = json.dumps({
+                "access_token": "TOK_CLIP",
+                "refresh_token": "REF_CLIP",
+                "account_id": "aid_clip",
+                "displayName": "ClipPlayer",
+                "expires_in": 7200,
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), OAuthMockHandler)
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+
     mock_bin = os.path.join(tmp, "bin")
     os.makedirs(mock_bin, exist_ok=True)
     clip_state = os.path.join(tmp, "clip.txt")
@@ -6142,10 +6175,13 @@ try:
         fh.write(f'#!/usr/bin/env bash\ncat "{clip_state}"\n')
     os.chmod(wl_paste, 0o755)
 
+    epic_auth_file = os.path.join(tmp, "epic_auth.json")
     env_clip = dict(env_heroic)
     env_clip["PATH"] = mock_bin + os.pathsep + env_clip.get("PATH", "")
     env_clip["WAYLAND_DISPLAY"] = "wayland-mock"
     env_clip["GAMECTL_NO_BROWSER"] = "1"
+    env_clip["GAMECTL_EPIC_OAUTH_HOST"] = f"http://127.0.0.1:{server.server_port}"
+    env_clip["GAMECTL_EPIC_AUTH_FILE"] = epic_auth_file
     env_clip.pop("GAMECTL_NO_CLIPBOARD", None)
 
     master, slave = pty.openpty()
@@ -6193,18 +6229,259 @@ try:
 
     os.close(master)
     text = out.decode("utf-8", "replace")
-    if proc.poll() is None:
+    try:
+        rc = proc.wait(timeout=3.0)
+    except subprocess.TimeoutExpired:
         proc.kill()
+        proc.wait(timeout=2.0)
         print("FAIL: clipboard auto-capture hung:\n" + text, file=sys.stderr)
         sys.exit(1)
 
+    assert rc == 0, f"epic auth exited {rc}:\n{text}"
     assert "Langkah mudah:" in text, f"missing guided prompt:\n{text}"
     assert "terdeteksi otomatis dari clipboard" in text, f"missing clipboard detection log:\n{text}"
+    assert "[VERIFIED] Authenticated Epic account: ClipPlayer" in text, f"missing verified account output:\n{text}"
+    assert captured_codes == ["mockclipcode123"], f"unexpected captured OAuth codes: {captured_codes}"
+    assert os.path.isfile(epic_auth_file), "epic_auth.json was not written"
+    assert stat.S_IMODE(os.stat(epic_auth_file).st_mode) == 0o600, "epic_auth.json permissions must be 0600"
 finally:
+    if server is not None:
+        server.shutdown()
+        server.server_close()
     shutil.rmtree(tmp, ignore_errors=True)
 PY
 }
 run_test "Guided OAuth Browser, Clipboard Auto-Watch & Heroic Import Contract" test_guided_oauth_clipboard_and_heroic_import_contract
+
+# Test 57: Epic Ownership Diff, 1-Click Direct Checkout & External Autoclaim Bridge
+test_epic_claim_ownership_diff_and_bridge_contract() {
+    local t_dir
+    t_dir=$(mktemp -d "${TMPDIR:-/tmp}/gamectl_epic_claim_XXXXXX")
+    mkdir -p "$t_dir/home/.cache/gamectl" "$t_dir/home/.config/gamectl"
+    (
+        trap 'rm -rf "$t_dir"' EXIT
+        export HOME="$t_dir/home" XDG_CONFIG_HOME="$t_dir/home/.config" XDG_CACHE_HOME="$t_dir/home/.cache"
+
+        cat > "$t_dir/free.json" <<'JSON'
+{"data":{"Catalog":{"searchStore":{"elements":[
+  {"title":"Owned Weekly","namespace":"ns_own","id":"off_own","items":[{"id":"cat_own"}],"catalogNs":{"mappings":[{"pageSlug":"owned-weekly"}]},"promotions":{"promotionalOffers":[{"promotionalOffers":[{"startDate":"2026-11-26T16:00:00Z","endDate":"2026-12-03T16:00:00Z","discountSetting":{"discountPercentage":0}}]}],"upcomingPromotionalOffers":[]}},
+  {"title":"Unclaimed Weekly","namespace":"ns_free","id":"off_free","items":[{"id":"cat_free"}],"catalogNs":{"mappings":[{"pageSlug":"unclaimed-weekly"}]},"promotions":{"promotionalOffers":[{"promotionalOffers":[{"startDate":"2026-11-26T16:00:00Z","endDate":"2026-12-03T16:00:00Z","discountSetting":{"discountPercentage":0}}]}],"upcomingPromotionalOffers":[]}},
+  {"title":"Next Mystery","namespace":"ns_up","id":"off_up","items":[{"id":"cat_up"}],"catalogNs":{"mappings":[{"pageSlug":"next-mystery"}]},"promotions":{"promotionalOffers":[],"upcomingPromotionalOffers":[{"promotionalOffers":[{"startDate":"2026-12-03T16:00:00Z","endDate":"2026-12-10T16:00:00Z","discountSetting":{"discountPercentage":0}}]}]}}
+]}}}}
+JSON
+
+        if [ -x "$REPO_ROOT/bin/gamectl-core" ]; then
+            "$REPO_ROOT/bin/gamectl-core" epic free --file "$t_dir/free.json" --no-auth --json | \
+                jq -e '.offers | length == 3 and .[0].owned_status == "UNKNOWN"' >/dev/null
+            "$REPO_ROOT/bin/gamectl-core" epic free --file "$t_dir/free.json" --no-auth --unclaimed-only --json | \
+                jq -e '.offers | length == 2' >/dev/null
+        fi
+
+        cat > "$t_dir/mock_core" <<'MOCK'
+#!/usr/bin/env bash
+if [ "${GAMECTL_MOCK_ALL_OWNED:-0}" = "1" ]; then
+    printf 'ACTIVE\tOWNED\tOwned Weekly\t2026-11-26..2026-12-03\towned-weekly\thttps://store.epicgames.com/p/owned-weekly\thttps://store.epicgames.com/purchase?offers=1-ns_own-off_own\n'
+    printf 'ACTIVE\tOWNED\tUnclaimed Weekly\t2026-11-26..2026-12-03\tunclaimed-weekly\thttps://store.epicgames.com/p/unclaimed-weekly\thttps://store.epicgames.com/purchase?offers=1-ns_free-off_free\n'
+    exit 0
+fi
+printf 'ACTIVE\tOWNED\tOwned Weekly\t2026-11-26..2026-12-03\towned-weekly\thttps://store.epicgames.com/p/owned-weekly\thttps://store.epicgames.com/purchase?offers=1-ns_own-off_own\n'
+printf 'ACTIVE\tUNCLAIMED\tUnclaimed Weekly\t2026-11-26..2026-12-03\tunclaimed-weekly\thttps://store.epicgames.com/p/unclaimed-weekly\thttps://store.epicgames.com/purchase?offers=1-ns_free-off_free\n'
+printf 'UPCOMING\tUNCLAIMED\tNext Mystery\t2026-12-03..2026-12-10\tnext-mystery\thttps://store.epicgames.com/p/next-mystery\thttps://store.epicgames.com/purchase?offers=1-ns_up-off_up\n'
+MOCK
+        chmod +x "$t_dir/mock_core"
+
+        bash -c '
+            set -e
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/stores/00_store_interface.sh"
+            export GAMECTL_CORE_BIN="$2/mock_core"
+            cp -f "$2/free.json" "$XDG_CACHE_HOME/gamectl/epic_free_games.json"
+
+            # 1. --status returns 7-col TSV with OWNED & UNCLAIMED
+            st_out=$(epic_free_games --status)
+            grep -Fq $'\''ACTIVE\tOWNED\tOwned Weekly'\'' <<< "$st_out"
+            grep -Fq $'\''ACTIVE\tUNCLAIMED\tUnclaimed Weekly'\'' <<< "$st_out"
+
+            # 2. --print-url targets ONLY unclaimed active game
+            p_url=$(epic_claim_free_games --print-url)
+            [ "$p_url" = "https://store.epicgames.com/purchase?offers=1-ns_free-off_free" ]
+
+            # 3. --dry-run succeeds cleanly
+            epic_claim_free_games --dry-run | grep -Fq "unclaimed=1"
+
+            # 4. External autoclaim runner receives checkout URL & count
+            export GAMECTL_EPIC_CLAIMER_CMD="printf \"%s|%s\" \"\$GAMECTL_EPIC_CHECKOUT_URL\" \"\$GAMECTL_EPIC_UNCLAIMED_COUNT\" > \"$2/claimed.txt\""
+            epic_claim_free_games --runner external
+            [ "$(cat "$2/claimed.txt")" = "https://store.epicgames.com/purchase?offers=1-ns_free-off_free|1" ]
+
+            # 5. External runner skipped when all active games are OWNED
+            rm -f "$2/claimed.txt"
+            GAMECTL_MOCK_ALL_OWNED=1 epic_claim_free_games --runner external | grep -Fq "already owned"
+            [ ! -e "$2/claimed.txt" ]
+
+            # 6. Non-zero external runner prints fallback checkout URL
+            export GAMECTL_EPIC_CLAIMER_CMD="exit 17"
+            err_out=$(epic_claim_free_games --runner external 2>&1 || true)
+            grep -Fq "https://store.epicgames.com/purchase?offers=1-ns_free-off_free" <<< "$err_out"
+        ' _ "$REPO_ROOT" "$t_dir" || exit 1
+    )
+}
+run_test "Epic Ownership Diff, 1-Click Checkout & External Bridge Contract" test_epic_claim_ownership_diff_and_bridge_contract
+
+# Test 58: Epic Watch Deduplication, Webhook Guard & Systemd Schedule
+test_epic_watch_dedup_webhook_and_schedule_contract() {
+    local t_dir
+    t_dir=$(mktemp -d "${TMPDIR:-/tmp}/gamectl_epic_watch_XXXXXX")
+    mkdir -p "$t_dir/home/.cache/gamectl" "$t_dir/home/.config/gamectl" "$t_dir/home/.local/state/gamectl"
+    (
+        trap 'rm -rf "$t_dir"' EXIT
+        export HOME="$t_dir/home" XDG_CONFIG_HOME="$t_dir/home/.config" XDG_CACHE_HOME="$t_dir/home/.cache" XDG_STATE_HOME="$t_dir/home/.local/state"
+
+        cat > "$t_dir/mock_core" <<'MOCK'
+#!/usr/bin/env bash
+printf 'ACTIVE\tUNCLAIMED\tWatch Freebie\t2026-11-26..2026-12-03\twatch-freebie\thttps://store.epicgames.com/p/watch-freebie\thttps://store.epicgames.com/purchase?offers=1-ns_w-off_w\n'
+MOCK
+        chmod +x "$t_dir/mock_core"
+        printf '{"data":{"Catalog":{"searchStore":{"elements":[]}}}}\n' > "$t_dir/home/.cache/gamectl/epic_free_games.json"
+
+        bash -c '
+            set -e
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/stores/00_store_interface.sh"
+            export GAMECTL_CORE_BIN="$2/mock_core"
+            export GAMECTL_EPIC_WATCH_STATE="$XDG_STATE_HOME/gamectl/epic_watch_seen.txt"
+
+            # 1. First watch run detects new unclaimed game and records state
+            w1=$(epic_watch_free_games --no-notify)
+            grep -Fq "Watch Freebie" <<< "$w1"
+            grep -Fq "1-ns_w-off_w|2026-11-26..2026-12-03" "$GAMECTL_EPIC_WATCH_STATE"
+
+            # 2. Second watch run skips duplicate offer
+            w2=$(epic_watch_free_games --no-notify)
+            grep -Fq "No new unclaimed" <<< "$w2"
+
+            # 3. --reset-state re-emits notification
+            w3=$(epic_watch_free_games --no-notify --reset-state)
+            grep -Fq "Watch Freebie" <<< "$w3"
+
+            # 4. Non-HTTPS webhook URL is rejected
+            ! _epic_send_webhook "http://insecure.example/hook" "sum" "https://store.epicgames.com/free-games" "Watch Freebie" 2>/dev/null
+
+            # 5. Systemd user timer install / status / remove
+            export GAMECTL_SKIP_SYSTEMCTL=1
+            export SELF_BIN="$1/bin/gamectl"
+            epic_schedule_manage install --webhook --autoclaim >/dev/null
+            svc="$XDG_CONFIG_HOME/systemd/user/gamectl-epic-watch.service"
+            tmr="$XDG_CONFIG_HOME/systemd/user/gamectl-epic-watch.timer"
+            [ -f "$svc" ] && [ -f "$tmr" ]
+            grep -Fq "epic watch --notify --webhook --autoclaim" "$svc"
+            grep -Fq "OnCalendar=Thu *-*-* 17:15:00 UTC" "$tmr"
+            epic_schedule_manage status | grep -Fq "epic_schedule=installed"
+            epic_schedule_manage remove >/dev/null
+            [ ! -e "$svc" ] && [ ! -e "$tmr" ]
+        ' _ "$REPO_ROOT" "$t_dir" || exit 1
+    )
+}
+run_test "Epic Watch Deduplication, Webhook Guard & Systemd Schedule Contract" test_epic_watch_dedup_webhook_and_schedule_contract
+
+# Test 59: GOG MOD/DLC Filter, Ownership Diff, Giveaway Claim, Watch & Schedule
+test_gog_mod_filter_ownership_claim_watch_schedule_contract() {
+    local t_dir
+    t_dir=$(mktemp -d "${TMPDIR:-/tmp}/gamectl_gog_claim_XXXXXX")
+    mkdir -p "$t_dir/home/.cache/gamectl" "$t_dir/home/.config/gamectl" "$t_dir/home/.local/state/gamectl"
+    (
+        trap 'rm -rf "$t_dir"' EXIT
+        export HOME="$t_dir/home" XDG_CONFIG_HOME="$t_dir/home/.config" XDG_CACHE_HOME="$t_dir/home/.cache" XDG_STATE_HOME="$t_dir/home/.local/state"
+
+        printf '{"access_token":"tok","refresh_token":"ref","user_id":"123"}\n' > "$t_dir/home/.config/gamectl/gog_auth.json"
+
+        cat > "$t_dir/mock_core" <<'MOCK'
+#!/usr/bin/env bash
+if [ "${1:-}" = "gog" ] && [ "${2:-}" = "list" ]; then
+    if [ "${GAMECTL_MOCK_GOG_ALL_OWNED:-0}" = "1" ]; then
+        printf '[{"id":"7777","title":"Unclaimed Giveaway","platforms":"windows"},{"id":"8888","title":"Owned Giveaway","platforms":"windows"}]\n'
+    else
+        printf '[{"id":"8888","title":"Owned Giveaway","platforms":"windows"}]\n'
+    fi
+    exit 0
+fi
+exit 1
+MOCK
+        chmod +x "$t_dir/mock_core"
+
+        bash -c '
+            set -e
+            source "$1/src/core/10_utils.sh"
+            source "$1/src/stores/00_store_interface.sh"
+            export GAMECTL_CORE_BIN="$2/mock_core"
+            export GAMECTL_GOG_WATCH_STATE="$XDG_STATE_HOME/gamectl/gog_watch_seen.txt"
+
+            curl() {
+                local u="${@: -1}"
+                if [[ "$u" == *"discounted=eq:true"* ]]; then
+                    printf "%s" "{\"products\":[{\"id\":\"8888\",\"title\":\"Owned Giveaway\",\"storeLink\":\"https://www.gog.com/en/game/owned_giveaway\",\"operatingSystems\":[\"windows\"]},{\"id\":\"7777\",\"title\":\"Unclaimed Giveaway\",\"storeLink\":\"https://www.gog.com/en/game/unclaimed_giveaway\",\"operatingSystems\":[\"windows\"]}]}"
+                else
+                    printf "%s" "{\"products\":[{\"id\":\"2052\",\"title\":\"Painkiller RTX\",\"productType\":\"game\",\"storeLink\":\"https://www.gog.com/en/game/painkiller_rtx\",\"operatingSystems\":[\"windows\"],\"tags\":[{\"slug\":\"mod\"}]},{\"id\":\"1940\",\"title\":\"Knytt Classic\",\"productType\":\"game\",\"storeLink\":\"https://www.gog.com/en/game/knytt_classic\",\"operatingSystems\":[\"windows\",\"linux\"]}]}"
+                fi
+            }
+
+            # 1. Default gog_free_games excludes mod-tagged Painkiller RTX; --include-mods brings it back
+            base_out=$(gog_free_games --refresh)
+            ! grep -Fq "Painkiller RTX" <<< "$base_out"
+            grep -Fq "Knytt Classic" <<< "$base_out"
+            gog_free_games --include-mods | grep -Fq "Painkiller RTX"
+
+            # 2. --status computes OWNED vs UNCLAIMED
+            st_out=$(gog_free_games --status)
+            grep -Fxq $'\''GIVEAWAY\tOWNED\t8888\tOwned Giveaway\twindows\thttps://www.gog.com/en/game/owned_giveaway'\'' <<< "$st_out"
+            grep -Fxq $'\''GIVEAWAY\tUNCLAIMED\t7777\tUnclaimed Giveaway\twindows\thttps://www.gog.com/en/game/unclaimed_giveaway'\'' <<< "$st_out"
+            grep -Fxq $'\''FREE\tUNCLAIMED\t1940\tKnytt Classic\twindows,linux\thttps://www.gog.com/en/game/knytt_classic'\'' <<< "$st_out"
+
+            # 3. gog_claim_free_games targets unclaimed GIVEAWAY
+            [ "$(gog_claim_free_games --print-url)" = "https://www.gog.com/en/game/unclaimed_giveaway" ]
+            gog_claim_free_games --dry-run | grep -Fq "unclaimed=1"
+
+            # 4. External runner receives claim URL & count, skipped when all giveaways owned
+            export GAMECTL_GOG_CLAIMER_CMD="printf \"%s|%s\" \"\$GAMECTL_GOG_CLAIM_URL\" \"\$GAMECTL_GOG_UNCLAIMED_COUNT\" > \"$2/gog_claimed.txt\""
+            gog_claim_free_games --runner external
+            [ "$(cat "$2/gog_claimed.txt")" = "https://www.gog.com/en/game/unclaimed_giveaway|1" ]
+
+            rm -f "$2/gog_claimed.txt"
+            GAMECTL_MOCK_GOG_ALL_OWNED=1 gog_claim_free_games --runner external | grep -Fq "No active unclaimed GOG giveaways"
+            [ ! -e "$2/gog_claimed.txt" ]
+
+            # 5. --all-free includes permanent free catalog; --open-all respects --limit
+            unset GAMECTL_GOG_CLAIMER_CMD
+            [ "$(GAMECTL_MOCK_GOG_ALL_OWNED=1 gog_claim_free_games --all-free --print-url)" = "https://www.gog.com/en/game/knytt_classic" ]
+            gog_claim_free_games --all-free --open-all --dry-run --limit 2 | grep -Fq "open_all=1 limit=2"
+            oa_out=$(gog_claim_free_games --all-free --open-all --no-browser --limit 2)
+            grep -Fq "https://www.gog.com/en/game/unclaimed_giveaway" <<< "$oa_out"
+            grep -Fq "https://www.gog.com/en/game/knytt_classic" <<< "$oa_out"
+            grep -Fq "store_accounts_interactive" "$1/src/tui/72_store_tui.sh"
+            grep -Fq "store_hub_interactive" "$1/src/tui/72_store_tui.sh"
+            ! grep -Fq -- "--height" "$1/src/tui/72_store_tui.sh"
+
+            # 6. Watch deduplication & systemd timer lifecycle
+            w1=$(gog_watch_free_games --no-notify)
+            grep -Fq "Unclaimed Giveaway" <<< "$w1"
+            grep -Fq "gog:7777" "$GAMECTL_GOG_WATCH_STATE"
+            w2=$(gog_watch_free_games --no-notify)
+            grep -Fq "No new unclaimed GOG giveaways" <<< "$w2"
+
+            export GAMECTL_SKIP_SYSTEMCTL=1
+            export SELF_BIN="$1/bin/gamectl"
+            gog_schedule_manage install --webhook --autoclaim >/dev/null
+            svc="$XDG_CONFIG_HOME/systemd/user/gamectl-gog-watch.service"
+            tmr="$XDG_CONFIG_HOME/systemd/user/gamectl-gog-watch.timer"
+            [ -f "$svc" ] && [ -f "$tmr" ]
+            grep -Fq "gog watch --notify --webhook --autoclaim" "$svc"
+            gog_schedule_manage status | grep -Fq "gog_schedule=installed"
+            gog_schedule_manage remove >/dev/null
+            [ ! -e "$svc" ] && [ ! -e "$tmr" ]
+        ' _ "$REPO_ROOT" "$t_dir" || exit 1
+    )
+}
+run_test "GOG MOD Filter, Ownership Diff, Giveaway Claim & Schedule Contract" test_gog_mod_filter_ownership_claim_watch_schedule_contract
 
 echo
 if [ "$FAILED_TESTS" -eq 0 ] && [ "$TOTAL_TESTS" -gt 0 ]; then
