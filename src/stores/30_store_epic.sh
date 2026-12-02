@@ -173,12 +173,21 @@ _epic_parse_free_games_json() {
 }
 
 epic_free_games() {
-    local as_json=0 refresh=0 arg
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --status|--no-auth|--unclaimed-only)
+                epic_free_games_detailed "$@"
+                return $? ;;
+        esac
+    done
+
+    local as_json=0 refresh=0
     for arg in "$@"; do
         case "$arg" in
             --json) as_json=1 ;;
             --refresh|-r) refresh=1 ;;
-            --help|-h) echo "Usage: gamectl epic free [--json] [--refresh]"; return 0 ;;
+            --help|-h) echo "Usage: gamectl epic free [--status] [--json] [--refresh] [--no-auth] [--unclaimed-only]"; return 0 ;;
             *) echo "[ERROR] Unknown option '$arg' for epic free" >&2; return 1 ;;
         esac
     done
@@ -266,6 +275,10 @@ epic_cli() {
             fi ;;
         list) epic_list_owned "$@" ;;
         free) epic_free_games "$@" ;;
+        claim) epic_claim_free_games "$@" ;;
+        autoclaim) epic_claim_free_games --runner auto "$@" ;;
+        watch) epic_watch_free_games "$@" ;;
+        schedule) epic_schedule_manage "$@" ;;
         search) store_dispatch epic search "$@" ;;
         download) store_dispatch epic download "$@" ;;
         sync) store_dispatch epic sync "$@" ;;
@@ -290,8 +303,8 @@ epic_cli() {
             fi ;;
         screamapi)
             epic_screamapi_inject "$@" ;;
-        --help|-h|help) echo "Usage: gamectl epic <status|auth|list|free|search|download|sync|launch|screamapi> [args...]" ;;
-        *) echo "[ERROR] Unknown epic subcommand '$action'. Usage: gamectl epic <status|auth|list|free|search|download|sync|launch|screamapi> [args...]" >&2; return 1 ;;
+        --help|-h|help) echo "Usage: gamectl epic <status|auth|list|free|claim|autoclaim|watch|schedule|search|download|sync|launch|screamapi> [args...]" ;;
+        *) echo "[ERROR] Unknown epic subcommand '$action'. Usage: gamectl epic <status|auth|list|free|claim|autoclaim|watch|schedule|search|download|sync|launch|screamapi> [args...]" >&2; return 1 ;;
     esac
 }
 
@@ -354,6 +367,10 @@ if [ -z "${GAMECTL_BUNDLED:-}" ] && [ -n "${BASH_SOURCE[0]:-}" ]; then
     if [ -f "$_epic_dir/31_epic_screamapi.sh" ]; then
         # shellcheck source=/dev/null
         source "$_epic_dir/31_epic_screamapi.sh"
+    fi
+    if [ -f "$_epic_dir/32_epic_claim.sh" ]; then
+        # shellcheck source=/dev/null
+        source "$_epic_dir/32_epic_claim.sh"
     fi
     unset _epic_dir
 fi

@@ -224,7 +224,21 @@ _gamectl_completions() {
             ;;
         gog)
             if [ "$cword" -eq 2 ]; then
-                COMPREPLY=( $(compgen -W "status auth auth-url list free search info download sync install-offline --help" -- "$cur") )
+                COMPREPLY=( $(compgen -W "status auth auth-url list free claim autoclaim watch schedule search info download sync install-offline --help" -- "$cur") )
+            elif [ "${words[2]:-}" = "free" ] && [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--status --json --refresh -r --include-demos --include-mods --no-auth --unclaimed-only --help -h" -- "$cur") )
+            elif { [ "${words[2]:-}" = "claim" ] || [ "${words[2]:-}" = "autoclaim" ]; } && [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--dry-run -n --print-url --refresh -r --no-browser --no-auth --all-free --open-all --limit --runner --help -h" -- "$cur") )
+            elif [ "${words[2]:-}" = "claim" ] || [ "${words[2]:-}" = "autoclaim" ]; then
+                [ "$prev" = "--runner" ] && COMPREPLY=( $(compgen -W "auto browser external" -- "$cur") )
+            elif [ "${words[2]:-}" = "watch" ] && [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--notify --no-notify --webhook --autoclaim --dry-run -n --refresh -r --reset-state --help -h" -- "$cur") )
+            elif [ "${words[2]:-}" = "schedule" ]; then
+                if [ "$cword" -eq 3 ]; then
+                    COMPREPLY=( $(compgen -W "install remove status --help" -- "$cur") )
+                elif [[ "$cur" == -* ]]; then
+                    COMPREPLY=( $(compgen -W "--on-calendar --autoclaim --webhook --dry-run -n --help -h" -- "$cur") )
+                fi
             elif [ "$cword" -ge 4 ]; then
                 _complete_path
             fi
@@ -240,7 +254,21 @@ _gamectl_completions() {
             ;;
         epic)
             if [ "$cword" -eq 2 ]; then
-                COMPREPLY=( $(compgen -W "status auth list free search download sync launch screamapi --help" -- "$cur") )
+                COMPREPLY=( $(compgen -W "status auth list free claim autoclaim watch schedule search download sync launch screamapi --help" -- "$cur") )
+            elif [ "${words[2]:-}" = "free" ] && [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--status --json --refresh -r --no-auth --unclaimed-only --help -h" -- "$cur") )
+            elif { [ "${words[2]:-}" = "claim" ] || [ "${words[2]:-}" = "autoclaim" ]; } && [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--dry-run -n --print-url --refresh -r --no-browser --no-auth --runner --help -h" -- "$cur") )
+            elif [ "${words[2]:-}" = "claim" ] || [ "${words[2]:-}" = "autoclaim" ]; then
+                [ "$prev" = "--runner" ] && COMPREPLY=( $(compgen -W "auto browser external" -- "$cur") )
+            elif [ "${words[2]:-}" = "watch" ] && [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--notify --no-notify --webhook --autoclaim --dry-run -n --refresh -r --reset-state --help -h" -- "$cur") )
+            elif [ "${words[2]:-}" = "schedule" ]; then
+                if [ "$cword" -eq 3 ]; then
+                    COMPREPLY=( $(compgen -W "install remove status --help" -- "$cur") )
+                elif [[ "$cur" == -* ]]; then
+                    COMPREPLY=( $(compgen -W "--on-calendar --autoclaim --webhook --dry-run -n --help -h" -- "$cur") )
+                fi
             elif [ "${words[2]:-}" = "screamapi" ] && [[ "$cur" == -* ]]; then
                 COMPREPLY=( $(compgen -W "--revert --dry-run -n --force -f --help -h" -- "$cur") )
             elif [ "$cword" -ge 3 ]; then

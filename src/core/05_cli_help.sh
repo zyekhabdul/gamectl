@@ -14,12 +14,12 @@ Usage:
   gamectl doctor      Run 8-layer system & GPU health diagnostics (alias: audit)
   gamectl stores [list|status]
                       Inspect registered store adapters and offline readiness
-  gamectl gog <status|auth|auth-url|list|free|search|info|download|sync|install-offline> [args...]
-                      GOG adapter (native gamectl-core engine, gogdl/lgogdownloader, or offline extractor)
+  gamectl gog <status|auth|auth-url|list|free|claim|autoclaim|watch|schedule|search|info|download|sync|install-offline> [args...]
+                      GOG adapter (native gamectl-core engine, giveaways claim/watch/schedule, gogdl/lgogdownloader, or offline extractor)
   gamectl install-gog <setup.exe|installer.sh> [target_dir] [--title <name>] [--no-prefix]
                       Extract DRM-free GOG offline installer without login & setup prefix (alias: import)
-  gamectl epic <status|auth|list|free|search|download|sync|launch|screamapi> [args...]
-                      Epic Games adapter (native gamectl-core, freebies radar, legendary fallback, ScreamAPI)
+  gamectl epic <status|auth|list|free|claim|autoclaim|watch|schedule|search|download|sync|launch|screamapi> [args...]
+                      Epic Games adapter (native gamectl-core, freebies claim/watch/schedule, legendary fallback, ScreamAPI)
   gamectl amazon <status|auth|search|download|sync> [args...]
                       Optional Amazon Prime Gaming adapter (delegates to nile)
   gamectl auth [status|gog|epic|amazon|luatools] [args...]

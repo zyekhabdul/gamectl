@@ -7,6 +7,7 @@ pub mod api;
 pub mod auth;
 pub mod download;
 pub mod error;
+pub mod freebies;
 pub mod gog;
 pub mod manifest;
 

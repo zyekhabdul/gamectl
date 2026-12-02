@@ -150,8 +150,8 @@ gog_list_owned() {
 }
 
 _gog_parse_free_games_json() {
-    local state_tag="${1:-FREE}" include_demos="${2:-0}"
-    jq -r --arg tag "$state_tag" --argjson demos "$include_demos" '
+    local state_tag="${1:-FREE}" include_demos="${2:-0}" include_mods="${3:-0}"
+    jq -r --arg tag "$state_tag" --argjson demos "$include_demos" --argjson mods "$include_mods" '
         (if (.products | type) == "array" then .products elif type == "array" then . else error("invalid") end) as $items |
         if any($items[]?; ((.id // "") | tostring | test("[\\t\\r\\n]")) or ((.title // .name // "") | tostring | test("[\\t\\r\\n]")) or ((.storeLink // "") | tostring | test("[\\t\\r\\n]")) or ((.url // "") | tostring | test("[\\t\\r\\n]")) or ((.slug // "") | tostring | test("[\\t\\r\\n]"))) then
             error("TUI free catalog contains TAB, CR or newline")
@@ -162,6 +162,8 @@ _gog_parse_free_games_json() {
             (([(.tags // [])[]? | .slug? // empty] | index("demo")) != null) as $has_demo_tag |
             ($title | test("(?i)\\b(tech )?demo\\b")) as $has_demo_title |
             select($demos == 1 or (($has_demo_tag or $has_demo_title) | not)) |
+            (([(.tags // [])[]? | .slug? // empty] | (index("mod") != null or index("dlc") != null)) or ((.productType // "") | ascii_downcase == "dlc")) as $is_mod_or_dlc |
+            select($mods == 1 or ($is_mod_or_dlc | not)) |
             (if (.operatingSystems | type) == "array" and (.operatingSystems | length) > 0 then
                 ([.operatingSystems[] | tostring | ascii_downcase | if . == "osx" then "mac" else . end] | join(","))
              else
@@ -182,13 +184,23 @@ _gog_parse_free_games_json() {
 }
 
 gog_free_games() {
-    local as_json=0 refresh=0 include_demos=0 arg
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --status|--no-auth|--unclaimed-only)
+                gog_free_games_detailed "$@"
+                return $? ;;
+        esac
+    done
+
+    local as_json=0 refresh=0 include_demos=0 include_mods=0
     for arg in "$@"; do
         case "$arg" in
             --json) as_json=1 ;;
             --refresh|-r) refresh=1 ;;
             --include-demos) include_demos=1 ;;
-            --help|-h) echo "Usage: gamectl gog free [--json] [--refresh] [--include-demos]"; return 0 ;;
+            --include-mods) include_mods=1 ;;
+            --help|-h) echo "Usage: gamectl gog free [--status] [--json] [--refresh] [--include-demos] [--include-mods] [--no-auth] [--unclaimed-only]"; return 0 ;;
             *) echo "[ERROR] Unknown option '$arg' for gog free" >&2; return 1 ;;
         esac
     done
@@ -215,10 +227,10 @@ gog_free_games() {
 
     local parsed_give="" parsed_free=""
     if [ -n "$raw_give" ]; then
-        parsed_give=$(printf '%s' "$raw_give" | _gog_parse_free_games_json "GIVEAWAY" "$include_demos") || { echo "[ERROR] Invalid GOG giveaways JSON." >&2; return 1; }
+        parsed_give=$(printf '%s' "$raw_give" | _gog_parse_free_games_json "GIVEAWAY" "$include_demos" "$include_mods") || { echo "[ERROR] Invalid GOG giveaways JSON." >&2; return 1; }
     fi
     if [ -n "$raw_free" ]; then
-        parsed_free=$(printf '%s' "$raw_free" | _gog_parse_free_games_json "FREE" "$include_demos") || { echo "[ERROR] Invalid GOG free games JSON." >&2; return 1; }
+        parsed_free=$(printf '%s' "$raw_free" | _gog_parse_free_games_json "FREE" "$include_demos" "$include_mods") || { echo "[ERROR] Invalid GOG free games JSON." >&2; return 1; }
     fi
 
     local combined="" gstate gid gtitle gplats gurl
@@ -340,6 +352,10 @@ gog_cli() {
             fi ;;
         list) gog_list_owned "$@" ;;
         free) gog_free_games "$@" ;;
+        claim) gog_claim_free_games "$@" ;;
+        autoclaim) gog_claim_free_games --runner auto "$@" ;;
+        watch) gog_watch_free_games "$@" ;;
+        schedule) gog_schedule_manage "$@" ;;
         search) store_dispatch gog search "$@" ;;
         info)
             if [ "$cli_name" = "gamectl-core" ]; then
@@ -352,8 +368,8 @@ gog_cli() {
         download) store_dispatch gog download "$@" ;;
         sync) store_dispatch gog sync "$@" ;;
         install-offline|install) install_gog_offline "$@" ;;
-        --help|-h|help) echo "Usage: gamectl gog <status|auth|auth-url|list|free|search|info|download|sync|install-offline> [args...]" ;;
-        *) echo "[ERROR] Unknown gog subcommand '$action'. Usage: gamectl gog <status|auth|auth-url|list|free|search|info|download|sync|install-offline> [args...]" >&2; return 1 ;;
+        --help|-h|help) echo "Usage: gamectl gog <status|auth|auth-url|list|free|claim|autoclaim|watch|schedule|search|info|download|sync|install-offline> [args...]" ;;
+        *) echo "[ERROR] Unknown gog subcommand '$action'. Usage: gamectl gog <status|auth|auth-url|list|free|claim|autoclaim|watch|schedule|search|info|download|sync|install-offline> [args...]" >&2; return 1 ;;
     esac
 }
 
@@ -362,6 +378,10 @@ if [ -z "${GAMECTL_BUNDLED:-}" ] && [ -n "${BASH_SOURCE[0]:-}" ]; then
     if [ -f "$_gog_dir/21_gog_installer.sh" ]; then
         # shellcheck source=/dev/null
         source "$_gog_dir/21_gog_installer.sh"
+    fi
+    if [ -f "$_gog_dir/22_gog_claim.sh" ]; then
+        # shellcheck source=/dev/null
+        source "$_gog_dir/22_gog_claim.sh"
     fi
     unset _gog_dir
 fi

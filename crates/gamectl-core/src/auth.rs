@@ -12,6 +12,45 @@ const EPIC_CLIENT_ID: &str = "34a02cf8f4414e29b15921876da36f9a";
 const EPIC_CLIENT_SECRET: &str = "daafbccc737745039dffe53d94fc76cf";
 const EPIC_OAUTH_HOST: &str = "https://account-public-service-prod03.ol.epicgames.com";
 
+fn resolve_epic_oauth_host_from(override_val: Option<&str>) -> Result<String> {
+    let Some(raw) = override_val else {
+        return Ok(EPIC_OAUTH_HOST.to_string());
+    };
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(EPIC_OAUTH_HOST.to_string());
+    }
+    let rest = trimmed.strip_prefix("http://").ok_or_else(|| {
+        CoreError::InvalidInput("GAMECTL_EPIC_OAUTH_HOST must use http:// loopback".to_string())
+    })?;
+    if rest.contains(['/', '?', '#', '@', ' ', '\t', '\r', '\n']) {
+        return Err(CoreError::InvalidInput(
+            "GAMECTL_EPIC_OAUTH_HOST must not contain path, query, or userinfo".to_string(),
+        ));
+    }
+    let port = rest
+        .strip_prefix("127.0.0.1:")
+        .or_else(|| rest.strip_prefix("localhost:"))
+        .or_else(|| rest.strip_prefix("[::1]:"))
+        .ok_or_else(|| {
+            CoreError::InvalidInput(
+                "GAMECTL_EPIC_OAUTH_HOST restricted to loopback (127.0.0.1/localhost/[::1])"
+                    .to_string(),
+            )
+        })?;
+    if port.is_empty() || port.parse::<u16>().is_err() {
+        return Err(CoreError::InvalidInput(
+            "GAMECTL_EPIC_OAUTH_HOST must specify a valid numeric port".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn epic_oauth_host() -> Result<String> {
+    let raw = std::env::var("GAMECTL_EPIC_OAUTH_HOST").ok();
+    resolve_epic_oauth_host_from(raw.as_deref())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpicSession {
     pub access_token: String,
@@ -322,7 +361,7 @@ pub fn parse_oauth_token_response(
 pub async fn exchange_authorization_code(http: &Client, code: &str) -> Result<EpicSession> {
     let clean_code = extract_epic_auth_code(code)?;
 
-    let url = format!("{EPIC_OAUTH_HOST}/account/api/oauth/token");
+    let url = format!("{}/account/api/oauth/token", epic_oauth_host()?);
     let resp = http
         .post(&url)
         .header("Authorization", basic_auth_header())
@@ -347,7 +386,7 @@ pub async fn refresh_session(http: &Client, existing: &EpicSession) -> Result<Ep
             "no refresh_token stored; run 'gamectl epic auth'".to_string(),
         ));
     }
-    let url = format!("{EPIC_OAUTH_HOST}/account/api/oauth/token");
+    let url = format!("{}/account/api/oauth/token", epic_oauth_host()?);
     let resp = http
         .post(&url)
         .header("Authorization", basic_auth_header())
@@ -628,5 +667,45 @@ mod tests {
                 "/home/u/.var/app/com.heroicgameslauncher.hgl/config/heroic/legendaryConfig/legendary/user.json"
             )
         );
+    }
+
+    #[test]
+    fn epic_oauth_host_override_enforces_loopback_only() {
+        assert_eq!(
+            resolve_epic_oauth_host_from(None).expect("none uses default"),
+            EPIC_OAUTH_HOST
+        );
+        assert_eq!(
+            resolve_epic_oauth_host_from(Some("  ")).expect("whitespace uses default"),
+            EPIC_OAUTH_HOST
+        );
+        assert_eq!(
+            resolve_epic_oauth_host_from(Some("http://127.0.0.1:8080/"))
+                .expect("127.0.0.1 accepted"),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            resolve_epic_oauth_host_from(Some("http://localhost:9999"))
+                .expect("localhost accepted"),
+            "http://localhost:9999"
+        );
+        assert_eq!(
+            resolve_epic_oauth_host_from(Some("http://[::1]:1234")).expect("ipv6 loopback"),
+            "http://[::1]:1234"
+        );
+        for bad in [
+            "https://evil.example",
+            "http://evil.example:80",
+            "http://127.0.0.1@evil.example:80",
+            "http://127.0.0.1:8080/path",
+            "http://127.0.0.1:",
+            "http://127.0.0.1:abc",
+        ] {
+            let err = resolve_epic_oauth_host_from(Some(bad)).expect_err(bad);
+            assert!(
+                matches!(err, CoreError::InvalidInput(_)),
+                "bad={bad}: {err}"
+            );
+        }
     }
 }

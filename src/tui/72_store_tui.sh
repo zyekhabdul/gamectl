@@ -25,7 +25,7 @@ search_stores_interactive() {
 
     export GAMECTL_PREVIEW_BIN="$SELF_BIN"
     local pick p_rc=0
-    pick=$(printf '%s' "$rows" | fzf --delimiter=$'\t' --with-nth=1,2,3,4,5,6 \
+    pick=$(printf '%s' "$rows" | fzf --delimiter=$'\t' --with-nth=1,3,4,6 \
         --border-label="  ╢ gamectl :: Cross-Store Catalog ($target_store) ╟  " --border-label-pos=2 \
         --header="Enter: Download via Store Adapter │ Esc: Return" --prompt="Cross-Store > " \
         --preview='"$GAMECTL_PREVIEW_BIN" --preview-search {2} {4} {6} {1}' \
@@ -204,44 +204,101 @@ _tui_open_claim_url() {
     fi
 }
 
+_tui_open_claim_urls() {
+    local modal_title="${1:-Free Game Claim}"
+    shift
+    local -a valid_urls=()
+    local u url_list=""
+    for u in "$@"; do
+        [[ "$u" == https://* ]] || continue
+        valid_urls+=("$u")
+        url_list+="${url_list:+$'\n'}$u"
+    done
+    [ "${#valid_urls[@]}" -gt 0 ] || { tui_modal_notice "$modal_title" "No valid HTTPS claim URLs selected."; return 1; }
+    if [ "${#valid_urls[@]}" -eq 1 ]; then
+        _tui_open_claim_url "$modal_title" "${valid_urls[0]}"
+        return $?
+    fi
+    if command -v xdg-open >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+        for u in "${valid_urls[@]}"; do
+            xdg-open "$u" >/dev/null 2>&1 &
+        done
+        tui_modal_notice "$modal_title" "Opened ${#valid_urls[@]} official claim page(s) in your browser:\n\n$url_list"
+    else
+        tui_modal_notice "$modal_title" "Open these ${#valid_urls[@]} official URL(s) in your browser to claim:\n\n$url_list"
+    fi
+}
+
 epic_free_games_interactive() {
     require_tui "Epic Free Games" || return $?
     local rows=""
-    rows=$(epic_free_games 2>/dev/null || true)
+    rows=$(epic_free_games --status 2>/dev/null || true)
     if [ -z "$rows" ]; then
         tui_modal_notice "Epic Weekly Free Games" "No active or upcoming Epic free promotions found (or offline with empty cache)."
         return 0
     fi
     local pick="" f_rc=0
-    pick=$(printf '%s\n' "$rows" | fzf --delimiter=$'\t' --with-nth=1,2,3 \
+    pick=$(printf '%s\n' "$rows" | fzf --delimiter=$'\t' --with-nth=1,2,3,4 \
+        --expect=alt-c \
         --border-label="  ╢ gamectl :: Epic Weekly Free Games ╟  " --border-label-pos=2 \
-        --header="Enter: Open Official Claim Page │ Esc: Return" --prompt="Epic Free > " \
+        --header="Enter: Open Checkout/Store │ Alt-C: Claim All Unclaimed │ Esc: Return" --prompt="Epic Free > " \
         --reverse) || f_rc=$?
     check_fzf_status "$f_rc" || return $?
     [ "$f_rc" -eq 130 ] || [ -z "$pick" ] && return 0
-    local e_title e_url
-    IFS=$'\t' read -r _ e_title _ _ e_url <<< "$pick"
-    _tui_open_claim_url "Epic Free Game :: $e_title" "$e_url"
+    local key_pressed="" selected_row=""
+    { IFS= read -r key_pressed; IFS= read -r selected_row; } <<< "$pick"
+    if [ "$key_pressed" = "alt-c" ]; then
+        tui_exec_action "Claim Epic Free Games" epic_claim_free_games
+        return 0
+    fi
+    [ -n "$selected_row" ] || return 0
+    local e_state e_title e_store_url e_checkout_url target_url
+    IFS=$'\t' read -r e_state _ e_title _ _ e_store_url e_checkout_url <<< "$selected_row"
+    if [ "$e_state" = "ACTIVE" ] && [ -n "$e_checkout_url" ]; then
+        target_url="$e_checkout_url"
+    else
+        target_url="$e_store_url"
+    fi
+    _tui_open_claim_url "Epic Free Game :: $e_title" "$target_url"
 }
 
 gog_free_games_interactive() {
     require_tui "GOG Free Games" || return $?
     local rows=""
-    rows=$(gog_free_games 2>/dev/null || true)
+    rows=$(gog_free_games --status 2>/dev/null || true)
     if [ -z "$rows" ]; then
         tui_modal_notice "GOG Giveaways & Free Catalog" "No GOG free titles available (or offline with empty cache)."
         return 0
     fi
     local pick="" f_rc=0
-    pick=$(printf '%s\n' "$rows" | fzf --delimiter=$'\t' --with-nth=1,3,4 \
-        --border-label="  ╢ gamectl :: GOG Giveaways & Free Games (Non-Demo) ╟  " --border-label-pos=2 \
-        --header="GIVEAWAY: Limited-time -100% │ FREE: Permanent │ Enter: Open Store │ Esc: Return" \
+    pick=$(printf '%s\n' "$rows" | fzf --multi --delimiter=$'\t' --with-nth=1,2,4,5 \
+        --expect=alt-c \
+        --border-label="  ╢ gamectl :: GOG Giveaways & Free Games (Standalone) ╟  " --border-label-pos=2 \
+        --header="Tab: Select │ Enter: Claim Selected │ Alt-C: Claim All Unclaimed │ Esc: Back" \
         --prompt="GOG Free > " --reverse) || f_rc=$?
     check_fzf_status "$f_rc" || return $?
     [ "$f_rc" -eq 130 ] || [ -z "$pick" ] && return 0
-    local g_title g_url
-    IFS=$'\t' read -r _ _ g_title _ g_url <<< "$pick"
-    _tui_open_claim_url "GOG Free :: $g_title" "$g_url"
+
+    local key_pressed="" sel_line="" g_url=""
+    local -a selected_urls=()
+    local line_no=0
+    while IFS= read -r sel_line; do
+        if [ "$line_no" -eq 0 ]; then
+            key_pressed="$sel_line"
+            line_no=1
+            continue
+        fi
+        [ -n "$sel_line" ] || continue
+        IFS=$'\t' read -r _ _ _ _ _ g_url <<< "$sel_line"
+        [ -n "$g_url" ] && selected_urls+=("$g_url")
+    done <<< "$pick"
+
+    if [ "$key_pressed" = "alt-c" ]; then
+        tui_exec_action "Claim All GOG Free Games" gog_claim_free_games --all-free --open-all
+        return 0
+    fi
+    [ "${#selected_urls[@]}" -gt 0 ] || return 0
+    _tui_open_claim_urls "GOG Free Claim (${#selected_urls[@]} game)" "${selected_urls[@]}"
 }
 
 _browse_store_owned_interactive() {
@@ -258,7 +315,7 @@ _browse_store_owned_interactive() {
         return 0
     fi
     local pick="" f_rc=0
-    pick=$(printf '%s\n' "$rows" | fzf --delimiter=$'\t' --with-nth=2,3,4,5 \
+    pick=$(printf '%s\n' "$rows" | fzf --delimiter=$'\t' --with-nth=3,4,5 \
         --border-label="  ╢ gamectl :: $store_label ╟  " --border-label-pos=2 \
         --header="Enter: Download [AVAILABLE] game into Library │ Esc: Return" --prompt="${store_lower^^} > " \
         --reverse) || f_rc=$?
@@ -278,28 +335,25 @@ _browse_store_owned_interactive() {
 browse_epic_owned_interactive() { _browse_store_owned_interactive "epic" "Epic Owned Library" "epic_list_owned"; }
 browse_gog_owned_interactive() { _browse_store_owned_interactive "gog" "GOG Owned Library" "gog_list_owned"; }
 
-store_hub_interactive() {
-    require_tui "Multi-Store & Auth Hub" || return $?
+store_accounts_interactive() {
+    require_tui "Store Accounts & Login" || return $?
     while true; do
-        local hub_entries
-        hub_entries=$(cat <<'EOF'
-auth-status	Auth Status — Check Steam/LuaTools, GOG, Epic & Amazon session readiness
-login-epic	Login Epic Games — Native OAuth authentication (gamectl-core)
-login-gog	Login GOG Galaxy — Native OAuth authentication (gamectl-core)
-login-amazon	Login Amazon Games — Delegate login to nile CLI
-login-luatools	Login LuaTools — Authenticate LuaTools code or refresh token
-epic-free	Epic Weekly Free Games — Radar for ACTIVE & UPCOMING free claims
-gog-free	GOG Giveaways & Free Games — Non-demo GIVEAWAY / FREE catalog radar
-epic-owned	Browse Owned Epic Library — View & download owned Epic games
-gog-owned	Browse Owned GOG Library — View & download owned GOG games
-gog-import	Import GOG Offline Installer — Extract setup.exe / installer.sh without login
-search-all	Cross-Store Search — Search Steam, GOG, Epic & Amazon catalogs together
+        local acct_entries
+        acct_entries=$(cat <<'EOF'
+auth-status	[STATUS]  Check All Store Auth Status — Steam/LuaTools, GOG, Epic & Amazon
+login-epic	[EPIC]    Login Epic Games            — Native OAuth (gamectl-core)
+login-gog	[GOG]     Login GOG Galaxy            — Native OAuth (gamectl-core)
+login-amazon	[AMAZON]  Login Amazon Games          — Delegate to nile CLI
+login-luatools	[STEAM]   Login LuaTools              — 6-char code or refresh token
 EOF
 )
         local pick="" p_rc=0
-        pick=$(tui_action_palette "Multi-Store & Auth Hub" "Select Store Service or Radar (Enter: Open │ Esc: Dashboard)" "$hub_entries" "" "Hub > ") || p_rc=$?
+        flush_tty_input
+        pick=$(printf '%s\n' "$acct_entries" | fzf --delimiter=$'\t' --with-nth=2 \
+            --border-label="  ╢ gamectl :: Store Accounts & Login ╟  " --border-label-pos=2 \
+            --header="Enter: Run │ Esc: Back" --prompt="Account > " --reverse 2>/dev/null) || p_rc=$?
+        check_fzf_status "$p_rc" || return $?
         [ "$p_rc" -eq 130 ] && return 0
-        [ "$p_rc" -ne 0 ] && return "$p_rc"
         [ -z "$pick" ] && continue
 
         local act="${pick%%$'\t'*}"
@@ -316,16 +370,46 @@ EOF
                 lt_tok=$(tui_prompt_input "LuaTools Login" "Enter 6-char code, refresh token, or JSON path (Esc: Cancel)" "" "Token > ") || lt_rc=$?
                 [ "$lt_rc" -ne 0 ] || [ -z "$lt_tok" ] && continue
                 tui_exec_interactive "LuaTools Auth" auth_hub_cli luatools "$lt_tok" || true ;;
+        esac
+    done
+}
+
+store_hub_interactive() {
+    require_tui "Store Hub" || return $?
+    while true; do
+        local hub_entries
+        hub_entries=$(cat <<'EOF'
+epic-free	[FREEBIES]  Epic Free Games & Claim     — Weekly freebies + Alt-C 1-click claim
+gog-free	[FREEBIES]  GOG Free Games & Claim      — Standalone freebies + Alt-C Claim All
+epic-owned	[LIBRARY]   Epic Owned Games            — Browse & download owned Epic games
+gog-owned	[LIBRARY]   GOG Owned Games             — Browse & download owned GOG games
+search-all	[SEARCH]    Cross-Store Search          — Search Steam, GOG, Epic & Amazon
+gog-import	[IMPORT]    Import GOG Offline Installer — Extract setup.exe / installer.sh
+accounts	[ACCOUNTS]  Store Accounts & Login      — Check status & login Epic, GOG, Amazon, LuaTools
+EOF
+)
+        local pick="" p_rc=0
+        flush_tty_input
+        pick=$(printf '%s\n' "$hub_entries" | fzf --delimiter=$'\t' --with-nth=2 \
+            --border-label="  ╢ gamectl :: Store Hub ╟  " --border-label-pos=2 \
+            --header="Enter: Open │ Esc: Dashboard" --prompt="Store > " --reverse 2>/dev/null) || p_rc=$?
+        check_fzf_status "$p_rc" || return $?
+        [ "$p_rc" -eq 130 ] && return 0
+        [ -z "$pick" ] && continue
+
+        local act="${pick%%$'\t'*}"
+        case "$act" in
             epic-free)  epic_free_games_interactive || return $? ;;
             gog-free)   gog_free_games_interactive || return $? ;;
             epic-owned) browse_epic_owned_interactive || return $? ;;
             gog-owned)  browse_gog_owned_interactive || return $? ;;
+            search-all) search_stores_interactive || return $? ;;
             gog-import)
                 local inst_path="" ip_rc=0
                 inst_path=$(tui_prompt_input "Import GOG Offline Installer" "Full path to setup_*.exe or *.sh installer (Esc: Cancel)" "" "Installer > ") || ip_rc=$?
                 [ "$ip_rc" -ne 0 ] || [ -z "$inst_path" ] && continue
                 tui_exec_action "Import GOG Offline Installer" install_gog_offline "$inst_path" || true ;;
-            search-all) search_stores_interactive || return $? ;;
+            accounts)   store_accounts_interactive || return $? ;;
         esac
     done
 }

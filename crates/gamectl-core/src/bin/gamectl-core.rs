@@ -4,13 +4,20 @@ use std::process::{ExitCode, Stdio};
 
 use reqwest::Client;
 
-use gamectl_core::api::{build_catalog_list, fetch_catalog_item_title, resolve_manifest_target};
+use gamectl_core::api::{
+    build_catalog_list, fetch_account_entitlements, fetch_catalog_item_title, fetch_library_items,
+    resolve_manifest_target,
+};
 use gamectl_core::auth::{
     EpicSession, ensure_valid_session, epic_auth_url, exchange_authorization_code,
     extract_epic_code_from_clipboard, load_session_from_disk, safe_status_summary,
     save_session_to_path, session_file_path,
 };
 use gamectl_core::download::download_and_install;
+use gamectl_core::freebies::{
+    DEFAULT_FREE_GAMES_URL, OwnedCatalog, build_combined_checkout_url, fetch_free_games_raw,
+    parse_free_games_promotions,
+};
 use gamectl_core::gog::api::{
     GogBuildEntry, fetch_installer_target, fetch_owned_catalog, fetch_product_builds,
     fetch_secure_link, meta_manifest_cdn_url, normalize_gog_os,
@@ -65,6 +72,7 @@ fn print_usage() {
          gamectl-core epic auth [--code <code>] [--json <session_file>]\n  \
          gamectl-core epic status\n  \
          gamectl-core epic list [--json]\n  \
+         gamectl-core epic free [--json] [--file <path>] [--url <url>] [--no-auth] [--unclaimed-only]\n  \
          gamectl-core epic info <app_name> [--json]\n  \
          gamectl-core epic install <app_name> --dir <target_dir> [--platform <Windows|Linux>] [--dry-run]\n  \
          gamectl-core epic manifest-inspect <path.manifest>\n  \
@@ -236,6 +244,7 @@ async fn handle_epic(args: &[String]) -> Result<()> {
         }
         "auth" => cmd_epic_auth(&http, rest).await,
         "list" => cmd_epic_list(&http, rest).await,
+        "free" => cmd_epic_free(&http, rest).await,
         "info" => cmd_epic_info(&http, rest).await,
         "install" => cmd_epic_install(&http, rest).await,
         "manifest-inspect" => cmd_manifest_inspect(rest),
@@ -339,6 +348,137 @@ async fn cmd_epic_list(http: &Client, args: &[String]) -> Result<()> {
     } else {
         for r in rows {
             println!("{}\t{}\t{}", r.app_name, r.app_title, r.build_version);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EpicFreeArgs {
+    as_json: bool,
+    file: String,
+    url: String,
+    no_auth: bool,
+    unclaimed_only: bool,
+}
+
+fn parse_epic_free_args(args: &[String]) -> Result<EpicFreeArgs> {
+    let mut parsed = EpicFreeArgs {
+        as_json: false,
+        file: String::new(),
+        url: String::new(),
+        no_auth: false,
+        unclaimed_only: false,
+    };
+    let mut i = 0;
+    while i < args.len() {
+        if let Some((flag, val)) = take_opt_val(args, &mut i, &["--file", "--url"])? {
+            if flag == "--file" {
+                parsed.file = val;
+            } else {
+                parsed.url = val;
+            }
+            continue;
+        }
+        match args[i].as_str() {
+            "--json" => {
+                parsed.as_json = true;
+                i += 1;
+            }
+            "--no-auth" => {
+                parsed.no_auth = true;
+                i += 1;
+            }
+            "--unclaimed-only" => {
+                parsed.unclaimed_only = true;
+                i += 1;
+            }
+            other => {
+                return Err(CoreError::InvalidInput(format!(
+                    "unexpected option '{other}' for epic free"
+                )));
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+async fn cmd_epic_free(http: &Client, args: &[String]) -> Result<()> {
+    let opts = parse_epic_free_args(args)?;
+    let raw = if !opts.file.is_empty() {
+        std::fs::read_to_string(&opts.file)?
+    } else {
+        let target_url = if !opts.url.is_empty() {
+            opts.url.clone()
+        } else if let Ok(env_url) = std::env::var("GAMECTL_EPIC_FREE_URL")
+            && !env_url.trim().is_empty()
+        {
+            env_url
+        } else {
+            DEFAULT_FREE_GAMES_URL.to_string()
+        };
+        fetch_free_games_raw(http, &target_url).await?
+    };
+
+    let owned = if opts.no_auth || load_session_from_disk().is_none() {
+        None
+    } else {
+        match ensure_valid_session(http).await {
+            Ok(session) => {
+                let (ent_res, lib_res) = tokio::join!(
+                    fetch_account_entitlements(http, &session),
+                    fetch_library_items(http, &session)
+                );
+                let ent_ok = ent_res.is_ok();
+                let lib_ok = lib_res.is_ok();
+                let entitlements = match ent_res {
+                    Ok(v) => v,
+                    Err(err) => {
+                        eprintln!("[WARN] Epic entitlements check failed: {err}");
+                        Vec::new()
+                    }
+                };
+                let library_items = match lib_res {
+                    Ok(v) => v,
+                    Err(err) => {
+                        eprintln!("[WARN] Epic library check failed: {err}");
+                        Vec::new()
+                    }
+                };
+                if ent_ok || lib_ok {
+                    Some(OwnedCatalog {
+                        library_items,
+                        entitlements,
+                    })
+                } else {
+                    None
+                }
+            }
+            Err(err) => {
+                eprintln!("[WARN] Epic ownership check skipped: {err}");
+                None
+            }
+        }
+    };
+
+    let mut offers = parse_free_games_promotions(&raw, owned.as_ref())?;
+    if opts.unclaimed_only {
+        offers.retain(|o| o.state == "ACTIVE" && o.owned_status != "OWNED");
+    }
+    let combined_checkout_url = build_combined_checkout_url(&offers);
+
+    if opts.as_json {
+        let payload = serde_json::json!({
+            "offers": offers,
+            "combined_checkout_url": combined_checkout_url,
+        });
+        println!("{}", serde_json::to_string(&payload)?);
+    } else {
+        for o in &offers {
+            println!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                o.state, o.owned_status, o.title, o.window, o.slug, o.store_url, o.checkout_url
+            );
         }
     }
     Ok(())
@@ -1158,5 +1298,72 @@ mod tests {
         std::fs::write(&depot_path, serde_json::to_vec(&json_depot).expect("json"))
             .expect("write gog depot");
         cmd_gog_manifest_inspect(&s(&[&depot_path.to_string_lossy()])).expect("inspect gog ok");
+    }
+
+    #[test]
+    fn parse_epic_free_args_handles_flags_and_errors() {
+        assert_eq!(
+            parse_epic_free_args(&s(&[
+                "--json",
+                "--file",
+                "/tmp/free.json",
+                "--url=https://example.test/free",
+                "--no-auth",
+                "--unclaimed-only",
+            ]))
+            .expect("free args"),
+            EpicFreeArgs {
+                as_json: true,
+                file: "/tmp/free.json".to_string(),
+                url: "https://example.test/free".to_string(),
+                no_auth: true,
+                unclaimed_only: true,
+            }
+        );
+        assert!(parse_epic_free_args(&s(&["--file="])).is_err());
+        assert!(parse_epic_free_args(&s(&["--bogus"])).is_err());
+    }
+
+    #[tokio::test]
+    async fn cmd_epic_free_reads_offline_file_without_auth() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("free.json");
+        let json = serde_json::json!({
+            "data": {
+                "Catalog": {
+                    "searchStore": {
+                        "elements": [{
+                            "title": "Sample Free Game",
+                            "namespace": "ns_sample",
+                            "id": "off_sample",
+                            "catalogNs": {"mappings": [{"pageSlug": "sample-free-game"}]},
+                            "promotions": {
+                                "promotionalOffers": [{
+                                    "promotionalOffers": [{
+                                        "startDate": "2026-11-26T16:00:00Z",
+                                        "endDate": "2026-12-03T16:00:00Z",
+                                        "discountSetting": {"discountPercentage": 0}
+                                    }]
+                                }]
+                            }
+                        }]
+                    }
+                }
+            }
+        });
+        std::fs::write(&path, serde_json::to_vec(&json).expect("json")).expect("write free.json");
+        let http = build_http().expect("http");
+        cmd_epic_free(
+            &http,
+            &s(&[
+                "--file",
+                &path.to_string_lossy(),
+                "--no-auth",
+                "--json",
+                "--unclaimed-only",
+            ]),
+        )
+        .await
+        .expect("cmd_epic_free offline ok");
     }
 }

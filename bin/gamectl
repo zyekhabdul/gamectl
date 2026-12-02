@@ -74,12 +74,12 @@ Usage:
   gamectl doctor      Run 8-layer system & GPU health diagnostics (alias: audit)
   gamectl stores [list|status]
                       Inspect registered store adapters and offline readiness
-  gamectl gog <status|auth|auth-url|list|free|search|info|download|sync|install-offline> [args...]
-                      GOG adapter (native gamectl-core engine, gogdl/lgogdownloader, or offline extractor)
+  gamectl gog <status|auth|auth-url|list|free|claim|autoclaim|watch|schedule|search|info|download|sync|install-offline> [args...]
+                      GOG adapter (native gamectl-core engine, giveaways claim/watch/schedule, gogdl/lgogdownloader, or offline extractor)
   gamectl install-gog <setup.exe|installer.sh> [target_dir] [--title <name>] [--no-prefix]
                       Extract DRM-free GOG offline installer without login & setup prefix (alias: import)
-  gamectl epic <status|auth|list|free|search|download|sync|launch|screamapi> [args...]
-                      Epic Games adapter (native gamectl-core, freebies radar, legendary fallback, ScreamAPI)
+  gamectl epic <status|auth|list|free|claim|autoclaim|watch|schedule|search|download|sync|launch|screamapi> [args...]
+                      Epic Games adapter (native gamectl-core, freebies claim/watch/schedule, legendary fallback, ScreamAPI)
   gamectl amazon <status|auth|search|download|sync> [args...]
                       Optional Amazon Prime Gaming adapter (delegates to nile)
   gamectl auth [status|gog|epic|amazon|luatools] [args...]
@@ -8888,7 +8888,7 @@ resolve_gamectl_core_bin() {
 # Standalone-source compatibility: load split store adapters when sourced directly outside bin/gamectl
 if [ -z "${GAMECTL_BUNDLED:-}" ] && [ -n "${BASH_SOURCE[0]:-}" ]; then
     _stores_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
-    for _stores_sub in 10_store_steam.sh 20_store_gog.sh 21_gog_installer.sh 30_store_epic.sh 31_epic_screamapi.sh 40_store_amazon.sh; do
+    for _stores_sub in 10_store_steam.sh 20_store_gog.sh 21_gog_installer.sh 22_gog_claim.sh 30_store_epic.sh 31_epic_screamapi.sh 32_epic_claim.sh 40_store_amazon.sh; do
         if [ -f "$_stores_dir/$_stores_sub" ]; then
             # shellcheck source=/dev/null
             source "$_stores_dir/$_stores_sub"
@@ -9201,8 +9201,8 @@ gog_list_owned() {
 }
 
 _gog_parse_free_games_json() {
-    local state_tag="${1:-FREE}" include_demos="${2:-0}"
-    jq -r --arg tag "$state_tag" --argjson demos "$include_demos" '
+    local state_tag="${1:-FREE}" include_demos="${2:-0}" include_mods="${3:-0}"
+    jq -r --arg tag "$state_tag" --argjson demos "$include_demos" --argjson mods "$include_mods" '
         (if (.products | type) == "array" then .products elif type == "array" then . else error("invalid") end) as $items |
         if any($items[]?; ((.id // "") | tostring | test("[\\t\\r\\n]")) or ((.title // .name // "") | tostring | test("[\\t\\r\\n]")) or ((.storeLink // "") | tostring | test("[\\t\\r\\n]")) or ((.url // "") | tostring | test("[\\t\\r\\n]")) or ((.slug // "") | tostring | test("[\\t\\r\\n]"))) then
             error("TUI free catalog contains TAB, CR or newline")
@@ -9213,6 +9213,8 @@ _gog_parse_free_games_json() {
             (([(.tags // [])[]? | .slug? // empty] | index("demo")) != null) as $has_demo_tag |
             ($title | test("(?i)\\b(tech )?demo\\b")) as $has_demo_title |
             select($demos == 1 or (($has_demo_tag or $has_demo_title) | not)) |
+            (([(.tags // [])[]? | .slug? // empty] | (index("mod") != null or index("dlc") != null)) or ((.productType // "") | ascii_downcase == "dlc")) as $is_mod_or_dlc |
+            select($mods == 1 or ($is_mod_or_dlc | not)) |
             (if (.operatingSystems | type) == "array" and (.operatingSystems | length) > 0 then
                 ([.operatingSystems[] | tostring | ascii_downcase | if . == "osx" then "mac" else . end] | join(","))
              else
@@ -9233,13 +9235,23 @@ _gog_parse_free_games_json() {
 }
 
 gog_free_games() {
-    local as_json=0 refresh=0 include_demos=0 arg
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --status|--no-auth|--unclaimed-only)
+                gog_free_games_detailed "$@"
+                return $? ;;
+        esac
+    done
+
+    local as_json=0 refresh=0 include_demos=0 include_mods=0
     for arg in "$@"; do
         case "$arg" in
             --json) as_json=1 ;;
             --refresh|-r) refresh=1 ;;
             --include-demos) include_demos=1 ;;
-            --help|-h) echo "Usage: gamectl gog free [--json] [--refresh] [--include-demos]"; return 0 ;;
+            --include-mods) include_mods=1 ;;
+            --help|-h) echo "Usage: gamectl gog free [--status] [--json] [--refresh] [--include-demos] [--include-mods] [--no-auth] [--unclaimed-only]"; return 0 ;;
             *) echo "[ERROR] Unknown option '$arg' for gog free" >&2; return 1 ;;
         esac
     done
@@ -9266,10 +9278,10 @@ gog_free_games() {
 
     local parsed_give="" parsed_free=""
     if [ -n "$raw_give" ]; then
-        parsed_give=$(printf '%s' "$raw_give" | _gog_parse_free_games_json "GIVEAWAY" "$include_demos") || { echo "[ERROR] Invalid GOG giveaways JSON." >&2; return 1; }
+        parsed_give=$(printf '%s' "$raw_give" | _gog_parse_free_games_json "GIVEAWAY" "$include_demos" "$include_mods") || { echo "[ERROR] Invalid GOG giveaways JSON." >&2; return 1; }
     fi
     if [ -n "$raw_free" ]; then
-        parsed_free=$(printf '%s' "$raw_free" | _gog_parse_free_games_json "FREE" "$include_demos") || { echo "[ERROR] Invalid GOG free games JSON." >&2; return 1; }
+        parsed_free=$(printf '%s' "$raw_free" | _gog_parse_free_games_json "FREE" "$include_demos" "$include_mods") || { echo "[ERROR] Invalid GOG free games JSON." >&2; return 1; }
     fi
 
     local combined="" gstate gid gtitle gplats gurl
@@ -9391,6 +9403,10 @@ gog_cli() {
             fi ;;
         list) gog_list_owned "$@" ;;
         free) gog_free_games "$@" ;;
+        claim) gog_claim_free_games "$@" ;;
+        autoclaim) gog_claim_free_games --runner auto "$@" ;;
+        watch) gog_watch_free_games "$@" ;;
+        schedule) gog_schedule_manage "$@" ;;
         search) store_dispatch gog search "$@" ;;
         info)
             if [ "$cli_name" = "gamectl-core" ]; then
@@ -9403,8 +9419,8 @@ gog_cli() {
         download) store_dispatch gog download "$@" ;;
         sync) store_dispatch gog sync "$@" ;;
         install-offline|install) install_gog_offline "$@" ;;
-        --help|-h|help) echo "Usage: gamectl gog <status|auth|auth-url|list|free|search|info|download|sync|install-offline> [args...]" ;;
-        *) echo "[ERROR] Unknown gog subcommand '$action'. Usage: gamectl gog <status|auth|auth-url|list|free|search|info|download|sync|install-offline> [args...]" >&2; return 1 ;;
+        --help|-h|help) echo "Usage: gamectl gog <status|auth|auth-url|list|free|claim|autoclaim|watch|schedule|search|info|download|sync|install-offline> [args...]" ;;
+        *) echo "[ERROR] Unknown gog subcommand '$action'. Usage: gamectl gog <status|auth|auth-url|list|free|claim|autoclaim|watch|schedule|search|info|download|sync|install-offline> [args...]" >&2; return 1 ;;
     esac
 }
 
@@ -9413,6 +9429,10 @@ if [ -z "${GAMECTL_BUNDLED:-}" ] && [ -n "${BASH_SOURCE[0]:-}" ]; then
     if [ -f "$_gog_dir/21_gog_installer.sh" ]; then
         # shellcheck source=/dev/null
         source "$_gog_dir/21_gog_installer.sh"
+    fi
+    if [ -f "$_gog_dir/22_gog_claim.sh" ]; then
+        # shellcheck source=/dev/null
+        source "$_gog_dir/22_gog_claim.sh"
     fi
     unset _gog_dir
 fi
@@ -9767,6 +9787,517 @@ install_gog_offline() {
     return 0
 }
 
+# --- [MODULE] src/stores/22_gog_claim.sh ---
+# ==============================================================================
+# GOG Giveaways Ownership Diff, 1-Click Claim, Watchdog & External Bridge
+# ==============================================================================
+
+_gog_fetch_owned_ids() {
+    declare -F _gog_auth_session_present >/dev/null 2>&1 || return 1
+    _gog_auth_session_present || return 1
+
+    local cli_name=""
+    cli_name="$(_gog_resolve_cli 2>/dev/null || true)"
+    [ -n "$cli_name" ] || return 1
+
+    if [ "$cli_name" = "gamectl-core" ]; then
+        local core_bin="" raw_json=""
+        core_bin="$(resolve_gamectl_core_bin 2>/dev/null || true)"
+        [ -n "$core_bin" ] && [ -x "$core_bin" ] || return 1
+        raw_json=$("$core_bin" gog list --json 2>/dev/null) || return 1
+        printf '%s' "$raw_json" | jq -r '.[]?.id // empty | tostring' 2>/dev/null
+        return $?
+    fi
+
+    declare -F gog_list_owned >/dev/null 2>&1 || return 1
+    local rows="" _st gid _rest
+    rows=$(gog_list_owned 2>/dev/null) || return 1
+    while IFS=$'\t' read -r _st gid _rest; do
+        [ -n "$gid" ] && printf '%s\n' "$gid"
+    done <<< "$rows"
+    return 0
+}
+
+gog_free_games_detailed() {
+    local as_json=0 refresh=0 include_demos=0 include_mods=0 no_auth=0 unclaimed_only=0 arg
+    for arg in "$@"; do
+        case "$arg" in
+            --status) ;;
+            --json) as_json=1 ;;
+            --refresh|-r) refresh=1 ;;
+            --include-demos) include_demos=1 ;;
+            --include-mods) include_mods=1 ;;
+            --no-auth) no_auth=1 ;;
+            --unclaimed-only) unclaimed_only=1 ;;
+            --help|-h)
+                echo "Usage: gamectl gog free --status [--json] [--refresh] [--include-demos] [--include-mods] [--no-auth] [--unclaimed-only]"
+                return 0 ;;
+            *) echo "[ERROR] Unknown option '$arg' for gog free" >&2; return 1 ;;
+        esac
+    done
+
+    local -a base_opts=()
+    [ "$refresh" -eq 1 ] && base_opts+=("--refresh")
+    [ "$include_demos" -eq 1 ] && base_opts+=("--include-demos")
+    [ "$include_mods" -eq 1 ] && base_opts+=("--include-mods")
+
+    local base_rows=""
+    base_rows=$(gog_free_games "${base_opts[@]}") || return $?
+    if [ -z "$base_rows" ]; then
+        [ "$as_json" -eq 1 ] && printf '[]\n'
+        return 0
+    fi
+
+    local auth_known=0
+    declare -A owned_map=()
+    if [ "$no_auth" -eq 0 ]; then
+        local owned_ids="" oid=""
+        if owned_ids=$(_gog_fetch_owned_ids 2>/dev/null); then
+            auth_known=1
+            while IFS= read -r oid; do
+                [ -n "$oid" ] && owned_map["$oid"]=1
+            done <<< "$owned_ids"
+        fi
+    fi
+
+    local out_rows="" gstate gid gtitle gplats gurl owned_status
+    while IFS=$'\t' read -r gstate gid gtitle gplats gurl; do
+        [ -n "$gid" ] || continue
+        if [ "$auth_known" -eq 0 ]; then
+            owned_status="UNKNOWN"
+        elif [ -n "${owned_map[$gid]:-}" ]; then
+            owned_status="OWNED"
+        else
+            owned_status="UNCLAIMED"
+        fi
+        [ "$unclaimed_only" -eq 1 ] && [ "$owned_status" = "OWNED" ] && continue
+        declare -F validate_tui_fields >/dev/null 2>&1 && { validate_tui_fields "$gstate" "$owned_status" "$gid" "$gtitle" "$gplats" "$gurl" || return 1; }
+        out_rows+="${gstate}"$'\t'"${owned_status}"$'\t'"${gid}"$'\t'"${gtitle}"$'\t'"${gplats}"$'\t'"${gurl}"$'\n'
+    done <<< "$base_rows"
+
+    if [ "$as_json" -eq 1 ]; then
+        if [ -z "$out_rows" ]; then
+            printf '[]\n'
+            return 0
+        fi
+        printf '%s' "$out_rows" | jq -Rsc '
+            split("\n") | map(select(length > 0) | split("\t") | {
+                state: .[0],
+                owned_status: .[1],
+                id: .[2],
+                title: .[3],
+                platforms: .[4],
+                url: .[5]
+            })'
+        return 0
+    fi
+
+    [ -n "$out_rows" ] || { echo "[INFO] No matching unclaimed GOG free titles found." >&2; return 0; }
+    printf '%s' "$out_rows"
+}
+
+_gog_resolve_claimer_cmd() {
+    if [ -n "${GAMECTL_GOG_CLAIMER_CMD:-}" ]; then
+        printf '%s\n' "$GAMECTL_GOG_CLAIMER_CMD"
+        return 0
+    fi
+    if declare -F get_config_value >/dev/null 2>&1; then
+        local cfg=""
+        cfg="$(get_config_value "gog_claimer_cmd" "" 2>/dev/null || true)"
+        if [ -n "$cfg" ]; then
+            printf '%s\n' "$cfg"
+            return 0
+        fi
+    fi
+    return 0
+}
+
+gog_claim_free_games() {
+    local dry_run=0 print_url=0 refresh=0 no_browser=0 no_auth=0 all_free=0 open_all=0 limit=5 runner="auto"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --dry-run|-n) dry_run=1; shift ;;
+            --print-url) print_url=1; shift ;;
+            --refresh|-r) refresh=1; shift ;;
+            --no-browser) no_browser=1; shift ;;
+            --no-auth) no_auth=1; shift ;;
+            --all-free) all_free=1; shift ;;
+            --open-all) open_all=1; shift ;;
+            --limit)
+                [ -n "${2:-}" ] && [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || { echo "[ERROR] --limit requires a positive integer." >&2; return 1; }
+                limit="$2"; shift 2 ;;
+            --limit=*)
+                limit="${1#*=}"
+                [[ "$limit" =~ ^[1-9][0-9]*$ ]] || { echo "[ERROR] --limit requires a positive integer." >&2; return 1; }
+                shift ;;
+            --runner)
+                [ -n "${2:-}" ] || { echo "[ERROR] --runner requires auto, browser, or external." >&2; return 1; }
+                runner="$2"; shift 2 ;;
+            --runner=*) runner="${1#*=}"; shift ;;
+            --help|-h)
+                echo "Usage: gamectl gog claim [--dry-run] [--print-url] [--refresh] [--no-browser] [--no-auth] [--all-free] [--open-all] [--limit <N>] [--runner <auto|browser|external>]"
+                return 0 ;;
+            *) echo "[ERROR] Unknown option '$1' for gog claim" >&2; return 1 ;;
+        esac
+    done
+
+    case "$runner" in
+        auto|browser|external) ;;
+        *) echo "[ERROR] Invalid --runner '$runner' (expected: auto, browser, external)" >&2; return 1 ;;
+    esac
+
+    local -a fetch_opts=()
+    [ "$refresh" -eq 1 ] && fetch_opts+=("--refresh")
+    [ "$no_auth" -eq 1 ] && fetch_opts+=("--no-auth")
+
+    local rows=""
+    rows=$(gog_free_games_detailed "${fetch_opts[@]}") || return $?
+
+    local titles_csv="" first_url="" gstate owned gid gtitle _plats gurl
+    local unclaimed_cnt=0 giveaway_cnt=0
+    local -a unclaimed_urls=()
+    local -A seen_urls=()
+    while IFS=$'\t' read -r gstate owned gid gtitle _plats gurl; do
+        [ -n "$gid" ] || continue
+        [ "$owned" != "OWNED" ] || continue
+        if [ "$all_free" -eq 0 ] && [ "$gstate" != "GIVEAWAY" ]; then
+            continue
+        fi
+        [ "$gstate" = "GIVEAWAY" ] && giveaway_cnt=$((giveaway_cnt + 1))
+        [ -z "$first_url" ] && first_url="$gurl"
+        if [[ "$gurl" == https://www.gog.com/* ]] && [ -z "${seen_urls[$gurl]:-}" ]; then
+            seen_urls["$gurl"]=1
+            unclaimed_urls+=("$gurl")
+        fi
+        titles_csv+="${titles_csv:+, }$gtitle"
+        unclaimed_cnt=$((unclaimed_cnt + 1))
+    done <<< "$rows"
+
+    if [ "$unclaimed_cnt" -eq 0 ]; then
+        if [ "$all_free" -eq 0 ]; then
+            echo "[INFO] No active unclaimed GOG giveaways right now (pass --all-free to include permanent free standalone games)."
+        else
+            echo "[INFO] All free GOG standalone games in catalog are already owned."
+        fi
+        return 0
+    fi
+
+    local claim_url="$first_url"
+    if [ "$giveaway_cnt" -gt 1 ]; then
+        claim_url="https://www.gog.com/#giveaway"
+    fi
+    if [[ "$claim_url" != https://www.gog.com/* ]]; then
+        echo "[ERROR] Refusing unsafe GOG claim URL: $claim_url" >&2
+        return 1
+    fi
+
+    if [ "$print_url" -eq 1 ]; then
+        if [ "$open_all" -eq 1 ] && [ "${#unclaimed_urls[@]}" -gt 0 ]; then
+            local p_idx=0 p_u
+            for p_u in "${unclaimed_urls[@]}"; do
+                [ "$p_idx" -lt "$limit" ] || break
+                printf '%s\n' "$p_u"
+                p_idx=$((p_idx + 1))
+            done
+        else
+            printf '%s\n' "$claim_url"
+        fi
+        return 0
+    fi
+
+    local claimer_cmd="" mode="browser"
+    claimer_cmd="$(_gog_resolve_claimer_cmd)"
+    if [ "$runner" = "external" ]; then
+        if [ -z "$claimer_cmd" ]; then
+            echo "[ERROR] External GOG autoclaim runner not configured (set GAMECTL_GOG_CLAIMER_CMD or 'gamectl config set gog_claimer_cmd <cmd>')." >&2
+            return 1
+        fi
+        mode="external"
+    elif [ "$runner" = "auto" ] && [ -n "$claimer_cmd" ]; then
+        mode="external"
+    fi
+
+    if [ "$dry_run" -eq 1 ]; then
+        echo "[DRY-RUN] mode=$mode unclaimed=$unclaimed_cnt titles=$titles_csv"
+        echo "[DRY-RUN] claim_url=$claim_url"
+        [ "$open_all" -eq 1 ] && echo "[DRY-RUN] open_all=1 limit=$limit"
+        [ "$mode" = "external" ] && echo "[DRY-RUN] external_cmd=$claimer_cmd"
+        return 0
+    fi
+
+    if [ "$mode" = "external" ]; then
+        local rc=0
+        (
+            export GAMECTL_GOG_CLAIM_URL="$claim_url"
+            export GAMECTL_GOG_UNCLAIMED_COUNT="$unclaimed_cnt"
+            export GAMECTL_GOG_UNCLAIMED_TITLES="$titles_csv"
+            bash -c "$claimer_cmd"
+        ) || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            echo "[WARN] External GOG autoclaim runner exited with code $rc. Fallback claim URL: $claim_url" >&2
+            return "$rc"
+        fi
+        return 0
+    fi
+
+    if [ "$open_all" -eq 1 ] && [ "${#unclaimed_urls[@]}" -gt 0 ]; then
+        local -a batch=()
+        local b_idx=0 b_u
+        for b_u in "${unclaimed_urls[@]}"; do
+            [ "$b_idx" -lt "$limit" ] || break
+            batch+=("$b_u")
+            b_idx=$((b_idx + 1))
+        done
+        echo "[INFO] Unclaimed GOG freebies ($unclaimed_cnt): $titles_csv"
+        local opened_browser=0
+        [ "$no_browser" -eq 0 ] && command -v xdg-open >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && opened_browser=1
+        for b_u in "${batch[@]}"; do
+            echo "[INFO] Official GOG claim URL: $b_u"
+            [ "$opened_browser" -eq 1 ] && xdg-open "$b_u" >/dev/null 2>&1 &
+        done
+        [ "$unclaimed_cnt" -gt "$limit" ] && echo "[INFO] Opened ${#batch[@]} of $unclaimed_cnt URL(s) (--limit $limit)."
+        if [ "$opened_browser" -eq 1 ]; then
+            echo "[VERIFIED] Opened ${#batch[@]} official GOG claim page(s) in your browser."
+        else
+            echo "[INFO] Open the URL(s) above in your browser to claim."
+        fi
+        return 0
+    fi
+
+    echo "[INFO] Unclaimed GOG freebies ($unclaimed_cnt): $titles_csv"
+    echo "[INFO] Official GOG claim URL: $claim_url"
+    if [ "$no_browser" -eq 0 ] && command -v xdg-open >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+        xdg-open "$claim_url" >/dev/null 2>&1 &
+        echo "[VERIFIED] Opened official GOG claim page in your browser."
+    else
+        echo "[INFO] Open the URL above in your browser to claim."
+    fi
+}
+
+_gog_send_webhook() {
+    local webhook_url="$1" summary_text="$2" claim_url="$3" titles_csv="$4"
+    if declare -F _epic_send_webhook >/dev/null 2>&1; then
+        _epic_send_webhook "$webhook_url" "$summary_text" "$claim_url" "$titles_csv"
+        return $?
+    fi
+    [[ "$webhook_url" == https://* ]] || { echo "[ERROR] Webhook URL must use https://" >&2; return 1; }
+    command -v jq >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 || {
+        echo "[ERROR] Webhook delivery requires curl and jq." >&2
+        return 1
+    }
+    local payload=""
+    payload=$(jq -n --arg text "$summary_text" --arg url "$claim_url" --arg titles "$titles_csv" \
+        '{text: $text, url: $url, titles: $titles}')
+    curl -fsS --connect-timeout 8 --max-time 15 -H "Content-Type: application/json" -d "$payload" "$webhook_url" >/dev/null
+}
+
+gog_watch_free_games() {
+    local do_notify=1 use_webhook=0 do_autoclaim=0 dry_run=0 refresh=0 reset_state=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --notify) do_notify=1; shift ;;
+            --no-notify) do_notify=0; shift ;;
+            --webhook) use_webhook=1; shift ;;
+            --autoclaim) do_autoclaim=1; shift ;;
+            --dry-run|-n) dry_run=1; shift ;;
+            --refresh|-r) refresh=1; shift ;;
+            --reset-state) reset_state=1; shift ;;
+            --help|-h)
+                echo "Usage: gamectl gog watch [--notify|--no-notify] [--webhook] [--autoclaim] [--dry-run] [--refresh] [--reset-state]"
+                return 0 ;;
+            *) echo "[ERROR] Unknown option '$1' for gog watch" >&2; return 1 ;;
+        esac
+    done
+
+    local state_file="${GAMECTL_GOG_WATCH_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/gamectl/gog_watch_seen.txt}"
+    [ "$reset_state" -eq 1 ] && [ "$dry_run" -eq 0 ] && rm -f "$state_file" 2>/dev/null || true
+
+    local -a fetch_opts=("--unclaimed-only")
+    [ "$refresh" -eq 1 ] && fetch_opts+=("--refresh")
+    local rows=""
+    rows=$(gog_free_games_detailed "${fetch_opts[@]}" 2>/dev/null || true)
+
+    local titles_csv="" first_url="" key="" new_cnt=0
+    local -a new_keys=()
+    local gstate owned gid gtitle _plats gurl
+    while IFS=$'\t' read -r gstate owned gid gtitle _plats gurl; do
+        [ "$gstate" = "GIVEAWAY" ] && [ "$owned" != "OWNED" ] && [ -n "$gid" ] || continue
+        key="gog:${gid}"
+        if [ "$reset_state" -eq 0 ] && [ -f "$state_file" ] && grep -Fxq "$key" "$state_file" 2>/dev/null; then
+            continue
+        fi
+        new_keys+=("$key")
+        [ -z "$first_url" ] && first_url="$gurl"
+        titles_csv+="${titles_csv:+, }$gtitle"
+        new_cnt=$((new_cnt + 1))
+    done <<< "$rows"
+
+    if [ "$new_cnt" -eq 0 ]; then
+        echo "[INFO] No new unclaimed GOG giveaways."
+        return 0
+    fi
+
+    local claim_url="${first_url:-https://www.gog.com/#giveaway}"
+    [ "$new_cnt" -gt 1 ] && claim_url="https://www.gog.com/#giveaway"
+    local summary="GOG Giveaways Unclaimed ($new_cnt): $titles_csv"
+    echo "$summary"
+    echo "Claim: $claim_url"
+
+    if [ "$do_notify" -eq 1 ]; then
+        if [ "$dry_run" -eq 1 ]; then
+            echo "[DRY-RUN] notify-send: $summary"
+        elif command -v notify-send >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+            notify-send "GOG Giveaway" "${titles_csv}"$'\n'"${claim_url}" 2>/dev/null || true
+        fi
+    fi
+
+    local webhook_url="${GAMECTL_GOG_WEBHOOK_URL:-}"
+    [ -z "$webhook_url" ] && declare -F get_config_value >/dev/null 2>&1 && \
+        webhook_url="$(get_config_value "gog_webhook_url" "" 2>/dev/null || true)"
+    [ -z "$webhook_url" ] && webhook_url="${GAMECTL_EPIC_WEBHOOK_URL:-}"
+    [ -z "$webhook_url" ] && declare -F get_config_value >/dev/null 2>&1 && \
+        webhook_url="$(get_config_value "epic_webhook_url" "" 2>/dev/null || true)"
+
+    if [ "$use_webhook" -eq 1 ] || [ -n "$webhook_url" ]; then
+        if [ -z "$webhook_url" ]; then
+            echo "[WARN] --webhook requested but gog_webhook_url is not configured." >&2
+        elif [ "$dry_run" -eq 1 ]; then
+            [[ "$webhook_url" == https://* ]] || { echo "[ERROR] Webhook URL must use https://" >&2; return 1; }
+            local wh_host="${webhook_url#https://}"
+            echo "[DRY-RUN] webhook -> ${wh_host%%/*}"
+        else
+            _gog_send_webhook "$webhook_url" "$summary" "$claim_url" "$titles_csv" || return $?
+        fi
+    fi
+
+    if [ "$do_autoclaim" -eq 1 ]; then
+        local claimer_cmd=""
+        claimer_cmd="$(_gog_resolve_claimer_cmd)"
+        if [ -z "$claimer_cmd" ]; then
+            echo "[WARN] --autoclaim skipped: gog_claimer_cmd is not configured (use direct claim URL)." >&2
+        else
+            local -a claim_opts=("--runner" "external")
+            [ "$dry_run" -eq 1 ] && claim_opts+=("--dry-run")
+            gog_claim_free_games "${claim_opts[@]}" || return $?
+        fi
+    fi
+
+    if [ "$dry_run" -eq 0 ]; then
+        local state_dir tmp_state
+        state_dir="$(dirname "$state_file")"
+        mkdir -p "$state_dir" || return 1
+        tmp_state=$(mktemp "${state_file}.tmp.XXXXXX") || return 1
+        {
+            [ "$reset_state" -eq 0 ] && [ -f "$state_file" ] && cat "$state_file"
+            printf '%s\n' "${new_keys[@]}"
+        } | tail -n 100 > "$tmp_state" && mv -fT -- "$tmp_state" "$state_file" || {
+            rm -f -- "$tmp_state" 2>/dev/null || true
+            return 1
+        }
+    fi
+}
+
+gog_schedule_manage() {
+    local subcmd="${1:-status}"
+    [ $# -gt 0 ] && shift
+    local on_calendar="daily" with_autoclaim=0 with_webhook=0 dry_run=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --on-calendar)
+                [ -n "${2:-}" ] || { echo "[ERROR] --on-calendar requires a schedule spec." >&2; return 1; }
+                on_calendar="$2"; shift 2 ;;
+            --on-calendar=*) on_calendar="${1#*=}"; shift ;;
+            --autoclaim) with_autoclaim=1; shift ;;
+            --webhook) with_webhook=1; shift ;;
+            --dry-run|-n) dry_run=1; shift ;;
+            --help|-h)
+                echo "Usage: gamectl gog schedule <install|remove|status> [--on-calendar <spec>] [--autoclaim] [--webhook] [--dry-run]"
+                return 0 ;;
+            *) echo "[ERROR] Unknown option '$1' for gog schedule" >&2; return 1 ;;
+        esac
+    done
+
+    if [[ "$on_calendar" == *$'\n'* ]] || [[ "$on_calendar" == *$'\r'* ]]; then
+        echo "[ERROR] Invalid OnCalendar specification." >&2
+        return 1
+    fi
+
+    local unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    local svc_file="$unit_dir/gamectl-gog-watch.service"
+    local tmr_file="$unit_dir/gamectl-gog-watch.timer"
+
+    case "$subcmd" in
+        install)
+            local bin_path=""
+            if [ -n "${SELF_BIN:-}" ] && [ -x "${SELF_BIN:-}" ]; then
+                bin_path="$SELF_BIN"
+            elif command -v gamectl >/dev/null 2>&1; then
+                bin_path="$(command -v gamectl)"
+            else
+                bin_path="$HOME/.local/bin/gamectl"
+            fi
+            local exec_cmd="$bin_path gog watch --notify"
+            [ "$with_webhook" -eq 1 ] && exec_cmd+=" --webhook"
+            [ "$with_autoclaim" -eq 1 ] && exec_cmd+=" --autoclaim"
+
+            local svc_body tmr_body
+            svc_body=$(printf '[Unit]\nDescription=gamectl GOG Giveaways Watchdog\nAfter=network-online.target\n\n[Service]\nType=oneshot\nExecStart=%s\n' "$exec_cmd")
+            tmr_body=$(printf '[Unit]\nDescription=Daily GOG Giveaways Check\n\n[Timer]\nOnCalendar=%s\nRandomizedDelaySec=30m\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n' "$on_calendar")
+
+            if [ "$dry_run" -eq 1 ]; then
+                echo "[DRY-RUN] Service: $svc_file"
+                printf '%s\n' "$svc_body"
+                echo "[DRY-RUN] Timer: $tmr_file"
+                printf '%s\n' "$tmr_body"
+                return 0
+            fi
+
+            mkdir -p "$unit_dir" || return 1
+            local tmp_s tmp_t
+            tmp_s=$(mktemp "${svc_file}.tmp.XXXXXX") || return 1
+            tmp_t=$(mktemp "${tmr_file}.tmp.XXXXXX") || { rm -f "$tmp_s"; return 1; }
+            printf '%s\n' "$svc_body" > "$tmp_s" && mv -fT -- "$tmp_s" "$svc_file" || { rm -f "$tmp_s" "$tmp_t"; return 1; }
+            printf '%s\n' "$tmr_body" > "$tmp_t" && mv -fT -- "$tmp_t" "$tmr_file" || { rm -f "$tmp_t"; return 1; }
+
+            if [ "${GAMECTL_SKIP_SYSTEMCTL:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+                systemctl --user daemon-reload && systemctl --user enable --now gamectl-gog-watch.timer
+            fi
+            echo "[VERIFIED] Installed GOG watch timer ($on_calendar)."
+            ;;
+        remove)
+            if [ "$dry_run" -eq 1 ]; then
+                echo "[DRY-RUN] Would remove $svc_file and $tmr_file"
+                return 0
+            fi
+            if [ "${GAMECTL_SKIP_SYSTEMCTL:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+                systemctl --user disable --now gamectl-gog-watch.timer 2>/dev/null || true
+            fi
+            rm -f -- "$tmr_file" "$svc_file"
+            if [ "${GAMECTL_SKIP_SYSTEMCTL:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+                systemctl --user daemon-reload 2>/dev/null || true
+            fi
+            echo "[VERIFIED] Removed GOG watch timer."
+            ;;
+        status)
+            if [ ! -f "$svc_file" ] || [ ! -f "$tmr_file" ]; then
+                echo "gog_schedule=missing ($tmr_file)"
+                return 0
+            fi
+            local cal_line exec_line active_state="static-files-only"
+            cal_line=$(grep -E '^OnCalendar=' "$tmr_file" 2>/dev/null | head -n 1 | cut -d'=' -f2-)
+            exec_line=$(grep -E '^ExecStart=' "$svc_file" 2>/dev/null | head -n 1 | cut -d'=' -f2-)
+            if [ "${GAMECTL_SKIP_SYSTEMCTL:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+                active_state=$(systemctl --user is-enabled gamectl-gog-watch.timer 2>/dev/null || echo "inactive")
+            fi
+            printf 'gog_schedule=installed\n  timer      : %s\n  on_calendar: %s\n  exec_start : %s\n' \
+                "$active_state" "$cal_line" "$exec_line"
+            ;;
+        *)
+            echo "[ERROR] Unknown schedule action '$subcmd' (expected: install, remove, status)" >&2
+            return 1 ;;
+    esac
+}
+
 # --- [MODULE] src/stores/30_store_epic.sh ---
 # ==============================================================================
 # Optional Epic Games Store Adapter (legendary)
@@ -9943,12 +10474,21 @@ _epic_parse_free_games_json() {
 }
 
 epic_free_games() {
-    local as_json=0 refresh=0 arg
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --status|--no-auth|--unclaimed-only)
+                epic_free_games_detailed "$@"
+                return $? ;;
+        esac
+    done
+
+    local as_json=0 refresh=0
     for arg in "$@"; do
         case "$arg" in
             --json) as_json=1 ;;
             --refresh|-r) refresh=1 ;;
-            --help|-h) echo "Usage: gamectl epic free [--json] [--refresh]"; return 0 ;;
+            --help|-h) echo "Usage: gamectl epic free [--status] [--json] [--refresh] [--no-auth] [--unclaimed-only]"; return 0 ;;
             *) echo "[ERROR] Unknown option '$arg' for epic free" >&2; return 1 ;;
         esac
     done
@@ -10036,6 +10576,10 @@ epic_cli() {
             fi ;;
         list) epic_list_owned "$@" ;;
         free) epic_free_games "$@" ;;
+        claim) epic_claim_free_games "$@" ;;
+        autoclaim) epic_claim_free_games --runner auto "$@" ;;
+        watch) epic_watch_free_games "$@" ;;
+        schedule) epic_schedule_manage "$@" ;;
         search) store_dispatch epic search "$@" ;;
         download) store_dispatch epic download "$@" ;;
         sync) store_dispatch epic sync "$@" ;;
@@ -10060,8 +10604,8 @@ epic_cli() {
             fi ;;
         screamapi)
             epic_screamapi_inject "$@" ;;
-        --help|-h|help) echo "Usage: gamectl epic <status|auth|list|free|search|download|sync|launch|screamapi> [args...]" ;;
-        *) echo "[ERROR] Unknown epic subcommand '$action'. Usage: gamectl epic <status|auth|list|free|search|download|sync|launch|screamapi> [args...]" >&2; return 1 ;;
+        --help|-h|help) echo "Usage: gamectl epic <status|auth|list|free|claim|autoclaim|watch|schedule|search|download|sync|launch|screamapi> [args...]" ;;
+        *) echo "[ERROR] Unknown epic subcommand '$action'. Usage: gamectl epic <status|auth|list|free|claim|autoclaim|watch|schedule|search|download|sync|launch|screamapi> [args...]" >&2; return 1 ;;
     esac
 }
 
@@ -10124,6 +10668,10 @@ if [ -z "${GAMECTL_BUNDLED:-}" ] && [ -n "${BASH_SOURCE[0]:-}" ]; then
     if [ -f "$_epic_dir/31_epic_screamapi.sh" ]; then
         # shellcheck source=/dev/null
         source "$_epic_dir/31_epic_screamapi.sh"
+    fi
+    if [ -f "$_epic_dir/32_epic_claim.sh" ]; then
+        # shellcheck source=/dev/null
+        source "$_epic_dir/32_epic_claim.sh"
     fi
     unset _epic_dir
 fi
@@ -10418,6 +10966,514 @@ EOF
 
     echo "[VERIFIED] ScreamAPI injected into ${#targets[@]} EOSSDK library(s) in $game_dir."
     return 0
+}
+
+# --- [MODULE] src/stores/32_epic_claim.sh ---
+# ==============================================================================
+# Epic Games Freebies Ownership Diff, 1-Click Checkout, Watchdog & Bridge
+# ==============================================================================
+
+_epic_parse_free_games_detailed_jq() {
+    jq -r '
+        (.data.Catalog.searchStore.elements // error("invalid")) as $elems |
+        [ $elems[] |
+          ([ .promotions.promotionalOffers[]?.promotionalOffers[]? | select((.discountSetting.discountPercentage // -1) == 0) ] | first // null) as $act |
+          ([ .promotions.upcomingPromotionalOffers[]?.promotionalOffers[]? | select((.discountSetting.discountPercentage // -1) == 0) ] | first // null) as $upc |
+          (if $act != null then {state: "ACTIVE", offer: $act}
+           elif $upc != null then {state: "UPCOMING", offer: $upc}
+           else empty end) as $picked |
+          ((.title // "") | tostring) as $title |
+          ((.namespace // "") | tostring) as $ns |
+          ((.id // "") | tostring) as $oid |
+          (((.catalogNs.mappings[0].pageSlug? // .offerMappings[0].pageSlug? // .productSlug? // .urlSlug? // "") | tostring) | sub("/home$"; "")) as $slug |
+          (if ($slug | length) > 0 then ("https://store.epicgames.com/p/" + $slug) else "https://store.epicgames.com/free-games" end) as $surl |
+          (if ($ns | test("^[0-9A-Za-z_-]+$")) and ($oid | test("^[0-9A-Za-z_-]+$")) then
+              ("https://store.epicgames.com/purchase?offers=1-" + $ns + "-" + $oid)
+           else $surl end) as $curl |
+          ((((($picked.offer.startDate // "") | tostring)[0:10]) + ".." + ((($picked.offer.endDate // "") | tostring)[0:10]))) as $win |
+          if ($title | test("[\\t\\r\\n]")) or ($slug | test("[\\t\\r\\n]")) or ($surl | test("[\\t\\r\\n]")) or ($curl | test("[\\t\\r\\n]")) or ($win | test("[\\t\\r\\n]")) then
+              error("TUI free games payload contains TAB, CR or newline")
+          elif ($title | length) == 0 then
+              empty
+          else
+              {rank: (if $picked.state == "ACTIVE" then 0 else 1 end), row: [$picked.state, "UNKNOWN", $title, $win, $slug, $surl, $curl]}
+          end
+        ] | sort_by(.rank) | .[] | .row | @tsv' 2>/dev/null
+}
+
+epic_free_games_detailed() {
+    local as_json=0 refresh=0 no_auth=0 unclaimed_only=0 arg
+    for arg in "$@"; do
+        case "$arg" in
+            --status) ;;
+            --json) as_json=1 ;;
+            --refresh|-r) refresh=1 ;;
+            --no-auth) no_auth=1 ;;
+            --unclaimed-only) unclaimed_only=1 ;;
+            --help|-h)
+                echo "Usage: gamectl epic free --status [--json] [--refresh] [--no-auth] [--unclaimed-only]"
+                return 0 ;;
+            *) echo "[ERROR] Unknown option '$arg' for epic free" >&2; return 1 ;;
+        esac
+    done
+
+    local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/gamectl"
+    local cache_file="$cache_dir/epic_free_games.json"
+    [ "$refresh" -eq 1 ] && rm -f "$cache_file" 2>/dev/null || true
+
+    local free_url="${GAMECTL_EPIC_FREE_URL:-https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=en-US&country=US&allowCountries=US}"
+    local raw_json=""
+    if declare -F fetch_cached_json >/dev/null 2>&1; then
+        raw_json=$(fetch_cached_json "$free_url" "epic_free_games" 1800 2>/dev/null || true)
+    elif command -v curl >/dev/null 2>&1; then
+        raw_json=$(curl -fsS --connect-timeout 5 --max-time 15 "$free_url" 2>/dev/null || true)
+    fi
+    [ -n "$raw_json" ] || { echo "[ERROR] Failed to fetch Epic free games catalog." >&2; return 1; }
+
+    if [ ! -s "$cache_file" ] && printf '%s' "$raw_json" | jq . >/dev/null 2>&1; then
+        mkdir -p "$cache_dir" 2>/dev/null || true
+        local tmp_cf="${cache_file}.tmp.$$"
+        printf '%s\n' "$raw_json" > "$tmp_cf" 2>/dev/null && mv -f "$tmp_cf" "$cache_file" 2>/dev/null || rm -f "$tmp_cf" 2>/dev/null
+    fi
+
+    local core_bin=""
+    core_bin="$(resolve_gamectl_core_bin 2>/dev/null || true)"
+    if [ -n "$core_bin" ] && [ -x "$core_bin" ] && [ -s "$cache_file" ]; then
+        local -a core_args=("epic" "free" "--file" "$cache_file")
+        [ "$as_json" -eq 1 ] && core_args+=("--json")
+        [ "$no_auth" -eq 1 ] && core_args+=("--no-auth")
+        [ "$unclaimed_only" -eq 1 ] && core_args+=("--unclaimed-only")
+        local core_out=""
+        core_out=$("$core_bin" "${core_args[@]}") || return $?
+        if [ "$as_json" -eq 1 ]; then
+            printf '%s\n' "$core_out"
+            return 0
+        fi
+        [ -n "$core_out" ] || { echo "[INFO] No active or upcoming Epic free promotions found." >&2; return 0; }
+        local s o t w g su cu
+        while IFS=$'\t' read -r s o t w g su cu; do
+            [ -n "$s" ] && [ -n "$t" ] || continue
+            declare -F validate_tui_fields >/dev/null 2>&1 && { validate_tui_fields "$s" "$o" "$t" "$w" "$g" "$su" "$cu" || return 1; }
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$s" "$o" "$t" "$w" "$g" "$su" "$cu"
+        done <<< "$core_out"
+        return 0
+    fi
+
+    if [ "$as_json" -eq 1 ]; then
+        printf '%s\n' "$raw_json"
+        return 0
+    fi
+
+    local parsed
+    parsed=$(printf '%s' "$raw_json" | _epic_parse_free_games_detailed_jq) || { echo "[ERROR] Invalid Epic free games JSON." >&2; return 1; }
+    [ -n "$parsed" ] || { echo "[INFO] No active or upcoming Epic free promotions found." >&2; return 0; }
+
+    local s o t w g su cu emitted=0
+    while IFS=$'\t' read -r s o t w g su cu; do
+        [ -n "$s" ] && [ -n "$t" ] || continue
+        [ "$unclaimed_only" -eq 1 ] && [ "$s" != "ACTIVE" ] && continue
+        declare -F validate_tui_fields >/dev/null 2>&1 && { validate_tui_fields "$s" "$o" "$t" "$w" "$g" "$su" "$cu" || return 1; }
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$s" "$o" "$t" "$w" "$g" "$su" "$cu"
+        emitted=$((emitted + 1))
+    done <<< "$parsed"
+    [ "$emitted" -gt 0 ] || echo "[INFO] No active unclaimed Epic free promotions found." >&2
+}
+
+_epic_build_combined_checkout_url() {
+    local input_rows="${1:-}"
+    [ -z "$input_rows" ] && [ ! -t 0 ] && input_rows=$(cat)
+    [ -n "$input_rows" ] || return 1
+
+    local -a offer_params=()
+    local -A seen_offers=()
+    local fallback_url=""
+    local s o _t _w _g su cu tok
+    while IFS=$'\t' read -r s o _t _w _g su cu; do
+        [ "$s" = "ACTIVE" ] || continue
+        [ "$o" != "OWNED" ] || continue
+        if [[ "$cu" =~ ^https://store\.epicgames\.com/purchase\?offers=(1-[0-9A-Za-z_-]+-[0-9A-Za-z_-]+)$ ]]; then
+            tok="${BASH_REMATCH[1]}"
+            if [ -z "${seen_offers[$tok]:-}" ]; then
+                seen_offers["$tok"]=1
+                offer_params+=("offers=$tok")
+            fi
+        elif [ -z "$fallback_url" ]; then
+            fallback_url="${cu:-$su}"
+        fi
+    done <<< "$input_rows"
+
+    if [ "${#offer_params[@]}" -gt 0 ]; then
+        local joined="" p
+        for p in "${offer_params[@]}"; do
+            joined+="${joined:+&}$p"
+        done
+        printf 'https://store.epicgames.com/purchase?%s\n' "$joined"
+        return 0
+    elif [ -n "$fallback_url" ]; then
+        printf '%s\n' "$fallback_url"
+        return 0
+    fi
+    return 1
+}
+
+_epic_resolve_claimer_cmd() {
+    if [ -n "${GAMECTL_EPIC_CLAIMER_CMD:-}" ]; then
+        printf '%s\n' "$GAMECTL_EPIC_CLAIMER_CMD"
+        return 0
+    fi
+    if declare -F get_config_value >/dev/null 2>&1; then
+        local cfg=""
+        cfg="$(get_config_value "epic_claimer_cmd" "" 2>/dev/null || true)"
+        if [ -n "$cfg" ]; then
+            printf '%s\n' "$cfg"
+            return 0
+        fi
+    fi
+    return 0
+}
+
+epic_claim_free_games() {
+    local dry_run=0 print_url=0 refresh=0 no_browser=0 no_auth=0 runner="auto"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --dry-run|-n) dry_run=1; shift ;;
+            --print-url) print_url=1; shift ;;
+            --refresh|-r) refresh=1; shift ;;
+            --no-browser) no_browser=1; shift ;;
+            --no-auth) no_auth=1; shift ;;
+            --runner)
+                [ -n "${2:-}" ] || { echo "[ERROR] --runner requires auto, browser, or external." >&2; return 1; }
+                runner="$2"; shift 2 ;;
+            --runner=*) runner="${1#*=}"; shift ;;
+            --help|-h)
+                echo "Usage: gamectl epic claim [--dry-run] [--print-url] [--refresh] [--no-browser] [--no-auth] [--runner <auto|browser|external>]"
+                return 0 ;;
+            *) echo "[ERROR] Unknown option '$1' for epic claim" >&2; return 1 ;;
+        esac
+    done
+
+    case "$runner" in
+        auto|browser|external) ;;
+        *) echo "[ERROR] Invalid --runner '$runner' (expected: auto, browser, external)" >&2; return 1 ;;
+    esac
+
+    local -a fetch_opts=()
+    [ "$refresh" -eq 1 ] && fetch_opts+=("--refresh")
+    [ "$no_auth" -eq 1 ] && fetch_opts+=("--no-auth")
+
+    local rows=""
+    rows=$(epic_free_games_detailed "${fetch_opts[@]}") || return $?
+
+    local unclaimed_rows="" titles_csv=""
+    local s o t _w _g _su _cu unclaimed_cnt=0
+    while IFS=$'\t' read -r s o t _w _g _su _cu; do
+        [ "$s" = "ACTIVE" ] || continue
+        [ "$o" != "OWNED" ] || continue
+        unclaimed_rows+="${s}"$'\t'"${o}"$'\t'"${t}"$'\t'"${_w}"$'\t'"${_g}"$'\t'"${_su}"$'\t'"${_cu}"$'\n'
+        titles_csv+="${titles_csv:+, }$t"
+        unclaimed_cnt=$((unclaimed_cnt + 1))
+    done <<< "$rows"
+
+    if [ "$unclaimed_cnt" -eq 0 ]; then
+        echo "[INFO] All active Epic weekly free games are already owned (or none active)."
+        return 0
+    fi
+
+    local checkout_url=""
+    checkout_url=$(_epic_build_combined_checkout_url "$unclaimed_rows") || {
+        echo "[ERROR] Failed to construct Epic checkout URL." >&2
+        return 1
+    }
+    if [[ "$checkout_url" != https://store.epicgames.com/* ]]; then
+        echo "[ERROR] Refusing unsafe checkout URL: $checkout_url" >&2
+        return 1
+    fi
+
+    if [ "$print_url" -eq 1 ]; then
+        printf '%s\n' "$checkout_url"
+        return 0
+    fi
+
+    local claimer_cmd="" mode="browser"
+    claimer_cmd="$(_epic_resolve_claimer_cmd)"
+    if [ "$runner" = "external" ]; then
+        if [ -z "$claimer_cmd" ]; then
+            echo "[ERROR] External autoclaim runner not configured (set GAMECTL_EPIC_CLAIMER_CMD or 'gamectl config set epic_claimer_cmd <cmd>')." >&2
+            return 1
+        fi
+        mode="external"
+    elif [ "$runner" = "auto" ] && [ -n "$claimer_cmd" ]; then
+        mode="external"
+    fi
+
+    if [ "$dry_run" -eq 1 ]; then
+        echo "[DRY-RUN] mode=$mode unclaimed=$unclaimed_cnt titles=$titles_csv"
+        echo "[DRY-RUN] checkout_url=$checkout_url"
+        [ "$mode" = "external" ] && echo "[DRY-RUN] external_cmd=$claimer_cmd"
+        return 0
+    fi
+
+    if [ "$mode" = "external" ]; then
+        local rc=0
+        (
+            export GAMECTL_EPIC_CHECKOUT_URL="$checkout_url"
+            export GAMECTL_EPIC_UNCLAIMED_COUNT="$unclaimed_cnt"
+            export GAMECTL_EPIC_UNCLAIMED_TITLES="$titles_csv"
+            bash -c "$claimer_cmd"
+        ) || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            echo "[WARN] External autoclaim runner exited with code $rc. Fallback 1-click checkout URL: $checkout_url" >&2
+            return "$rc"
+        fi
+        return 0
+    fi
+
+    echo "[INFO] Unclaimed Epic free games ($unclaimed_cnt): $titles_csv"
+    echo "[INFO] Direct 1-click checkout URL: $checkout_url"
+    if [ "$no_browser" -eq 0 ] && command -v xdg-open >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+        xdg-open "$checkout_url" >/dev/null 2>&1 &
+        echo "[VERIFIED] Opened official Epic checkout page in your browser."
+    else
+        echo "[INFO] Open the URL above in your browser to complete the free claim."
+    fi
+}
+
+_epic_send_webhook() {
+    local webhook_url="$1" summary_text="$2" checkout_url="$3" titles_csv="$4"
+    if [[ "$webhook_url" != https://* ]]; then
+        echo "[ERROR] Webhook URL must use https://" >&2
+        return 1
+    fi
+    command -v jq >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 || {
+        echo "[ERROR] Webhook delivery requires curl and jq." >&2
+        return 1
+    }
+    local payload="" full_msg="${summary_text}"$'\n'"${checkout_url}"
+    case "$webhook_url" in
+        *discord.com/api/webhooks*|*discordapp.com/api/webhooks*)
+            payload=$(jq -n --arg msg "$full_msg" '{content: $msg}') ;;
+        *api.telegram.org/bot*)
+            local chat_id="${GAMECTL_EPIC_TELEGRAM_CHAT_ID:-}"
+            [ -z "$chat_id" ] && declare -F get_config_value >/dev/null 2>&1 && \
+                chat_id="$(get_config_value "epic_telegram_chat_id" "" 2>/dev/null || true)"
+            [ -n "$chat_id" ] || {
+                echo "[ERROR] Telegram webhook requires GAMECTL_EPIC_TELEGRAM_CHAT_ID or config epic_telegram_chat_id." >&2
+                return 1
+            }
+            payload=$(jq -n --arg cid "$chat_id" --arg msg "$full_msg" '{chat_id: $cid, text: $msg}') ;;
+        *)
+            payload=$(jq -n --arg text "$summary_text" --arg url "$checkout_url" --arg titles "$titles_csv" \
+                '{text: $text, url: $url, titles: $titles}') ;;
+    esac
+    curl -fsS --connect-timeout 8 --max-time 15 -H "Content-Type: application/json" -d "$payload" "$webhook_url" >/dev/null
+}
+
+epic_watch_free_games() {
+    local do_notify=1 use_webhook=0 do_autoclaim=0 dry_run=0 refresh=0 reset_state=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --notify) do_notify=1; shift ;;
+            --no-notify) do_notify=0; shift ;;
+            --webhook) use_webhook=1; shift ;;
+            --autoclaim) do_autoclaim=1; shift ;;
+            --dry-run|-n) dry_run=1; shift ;;
+            --refresh|-r) refresh=1; shift ;;
+            --reset-state) reset_state=1; shift ;;
+            --help|-h)
+                echo "Usage: gamectl epic watch [--notify|--no-notify] [--webhook] [--autoclaim] [--dry-run] [--refresh] [--reset-state]"
+                return 0 ;;
+            *) echo "[ERROR] Unknown option '$1' for epic watch" >&2; return 1 ;;
+        esac
+    done
+
+    local state_file="${GAMECTL_EPIC_WATCH_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/gamectl/epic_watch_seen.txt}"
+    [ "$reset_state" -eq 1 ] && [ "$dry_run" -eq 0 ] && rm -f "$state_file" 2>/dev/null || true
+
+    local -a fetch_opts=("--unclaimed-only")
+    [ "$refresh" -eq 1 ] && fetch_opts+=("--refresh")
+    local rows=""
+    rows=$(epic_free_games_detailed "${fetch_opts[@]}" 2>/dev/null || true)
+
+    local new_rows="" titles_csv="" tok="" key="" new_cnt=0
+    local -a new_keys=()
+    local s o t w g su cu
+    while IFS=$'\t' read -r s o t w g su cu; do
+        [ "$s" = "ACTIVE" ] && [ "$o" != "OWNED" ] && [ -n "$t" ] || continue
+        if [[ "$cu" =~ offers=(1-[0-9A-Za-z_-]+-[0-9A-Za-z_-]+) ]]; then
+            tok="${BASH_REMATCH[1]}"
+        else
+            tok="${g:-$t}"
+        fi
+        key="${tok}|${w}"
+        if [ "$reset_state" -eq 0 ] && [ -f "$state_file" ] && grep -Fxq "$key" "$state_file" 2>/dev/null; then
+            continue
+        fi
+        new_rows+="${s}"$'\t'"${o}"$'\t'"${t}"$'\t'"${w}"$'\t'"${g}"$'\t'"${su}"$'\t'"${cu}"$'\n'
+        new_keys+=("$key")
+        titles_csv+="${titles_csv:+, }$t"
+        new_cnt=$((new_cnt + 1))
+    done <<< "$rows"
+
+    if [ "$new_cnt" -eq 0 ]; then
+        echo "[INFO] No new unclaimed Epic free games."
+        return 0
+    fi
+
+    local checkout_url=""
+    checkout_url=$(_epic_build_combined_checkout_url "$new_rows") || checkout_url="https://store.epicgames.com/free-games"
+    local summary="Epic Free Games Unclaimed ($new_cnt): $titles_csv"
+    echo "$summary"
+    echo "Checkout: $checkout_url"
+
+    if [ "$do_notify" -eq 1 ]; then
+        if [ "$dry_run" -eq 1 ]; then
+            echo "[DRY-RUN] notify-send: $summary"
+        elif command -v notify-send >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+            notify-send "Epic Free Games" "${titles_csv}"$'\n'"${checkout_url}" 2>/dev/null || true
+        fi
+    fi
+
+    local webhook_url="${GAMECTL_EPIC_WEBHOOK_URL:-}"
+    [ -z "$webhook_url" ] && declare -F get_config_value >/dev/null 2>&1 && \
+        webhook_url="$(get_config_value "epic_webhook_url" "" 2>/dev/null || true)"
+    if [ "$use_webhook" -eq 1 ] || [ -n "$webhook_url" ]; then
+        if [ -z "$webhook_url" ]; then
+            echo "[WARN] --webhook requested but epic_webhook_url is not configured." >&2
+        elif [ "$dry_run" -eq 1 ]; then
+            [[ "$webhook_url" == https://* ]] || { echo "[ERROR] Webhook URL must use https://" >&2; return 1; }
+            local wh_host="${webhook_url#https://}"
+            echo "[DRY-RUN] webhook -> ${wh_host%%/*}"
+        else
+            _epic_send_webhook "$webhook_url" "$summary" "$checkout_url" "$titles_csv" || return $?
+        fi
+    fi
+
+    if [ "$do_autoclaim" -eq 1 ]; then
+        local claimer_cmd=""
+        claimer_cmd="$(_epic_resolve_claimer_cmd)"
+        if [ -z "$claimer_cmd" ]; then
+            echo "[WARN] --autoclaim skipped: epic_claimer_cmd is not configured (use direct checkout URL)." >&2
+        else
+            local -a claim_opts=("--runner" "external")
+            [ "$dry_run" -eq 1 ] && claim_opts+=("--dry-run")
+            epic_claim_free_games "${claim_opts[@]}" || return $?
+        fi
+    fi
+
+    if [ "$dry_run" -eq 0 ]; then
+        local state_dir tmp_state
+        state_dir="$(dirname "$state_file")"
+        mkdir -p "$state_dir" || return 1
+        tmp_state=$(mktemp "${state_file}.tmp.XXXXXX") || return 1
+        {
+            [ "$reset_state" -eq 0 ] && [ -f "$state_file" ] && cat "$state_file"
+            printf '%s\n' "${new_keys[@]}"
+        } | tail -n 100 > "$tmp_state" && mv -fT -- "$tmp_state" "$state_file" || {
+            rm -f -- "$tmp_state" 2>/dev/null || true
+            return 1
+        }
+    fi
+}
+
+epic_schedule_manage() {
+    local subcmd="${1:-status}"
+    [ $# -gt 0 ] && shift
+    local on_calendar="Thu *-*-* 17:15:00 UTC" with_autoclaim=0 with_webhook=0 dry_run=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --on-calendar)
+                [ -n "${2:-}" ] || { echo "[ERROR] --on-calendar requires a schedule spec." >&2; return 1; }
+                on_calendar="$2"; shift 2 ;;
+            --on-calendar=*) on_calendar="${1#*=}"; shift ;;
+            --autoclaim) with_autoclaim=1; shift ;;
+            --webhook) with_webhook=1; shift ;;
+            --dry-run|-n) dry_run=1; shift ;;
+            --help|-h)
+                echo "Usage: gamectl epic schedule <install|remove|status> [--on-calendar <spec>] [--autoclaim] [--webhook] [--dry-run]"
+                return 0 ;;
+            *) echo "[ERROR] Unknown option '$1' for epic schedule" >&2; return 1 ;;
+        esac
+    done
+
+    if [[ "$on_calendar" == *$'\n'* ]] || [[ "$on_calendar" == *$'\r'* ]]; then
+        echo "[ERROR] Invalid OnCalendar specification." >&2
+        return 1
+    fi
+
+    local unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    local svc_file="$unit_dir/gamectl-epic-watch.service"
+    local tmr_file="$unit_dir/gamectl-epic-watch.timer"
+
+    case "$subcmd" in
+        install)
+            local bin_path=""
+            if [ -n "${SELF_BIN:-}" ] && [ -x "${SELF_BIN:-}" ]; then
+                bin_path="$SELF_BIN"
+            elif command -v gamectl >/dev/null 2>&1; then
+                bin_path="$(command -v gamectl)"
+            else
+                bin_path="$HOME/.local/bin/gamectl"
+            fi
+            local exec_cmd="$bin_path epic watch --notify"
+            [ "$with_webhook" -eq 1 ] && exec_cmd+=" --webhook"
+            [ "$with_autoclaim" -eq 1 ] && exec_cmd+=" --autoclaim"
+
+            local svc_body tmr_body
+            svc_body=$(printf '[Unit]\nDescription=gamectl Epic Weekly Free Games Watchdog\nAfter=network-online.target\n\n[Service]\nType=oneshot\nExecStart=%s\n' "$exec_cmd")
+            tmr_body=$(printf '[Unit]\nDescription=Weekly Epic Games Freebies Check\n\n[Timer]\nOnCalendar=%s\nRandomizedDelaySec=15m\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n' "$on_calendar")
+
+            if [ "$dry_run" -eq 1 ]; then
+                echo "[DRY-RUN] Service: $svc_file"
+                printf '%s\n' "$svc_body"
+                echo "[DRY-RUN] Timer: $tmr_file"
+                printf '%s\n' "$tmr_body"
+                return 0
+            fi
+
+            mkdir -p "$unit_dir" || return 1
+            local tmp_s tmp_t
+            tmp_s=$(mktemp "${svc_file}.tmp.XXXXXX") || return 1
+            tmp_t=$(mktemp "${tmr_file}.tmp.XXXXXX") || { rm -f "$tmp_s"; return 1; }
+            printf '%s\n' "$svc_body" > "$tmp_s" && mv -fT -- "$tmp_s" "$svc_file" || { rm -f "$tmp_s" "$tmp_t"; return 1; }
+            printf '%s\n' "$tmr_body" > "$tmp_t" && mv -fT -- "$tmp_t" "$tmr_file" || { rm -f "$tmp_t"; return 1; }
+
+            if [ "${GAMECTL_SKIP_SYSTEMCTL:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+                systemctl --user daemon-reload && systemctl --user enable --now gamectl-epic-watch.timer
+            fi
+            echo "[VERIFIED] Installed Epic weekly watch timer ($on_calendar)."
+            ;;
+        remove)
+            if [ "$dry_run" -eq 1 ]; then
+                echo "[DRY-RUN] Would remove $svc_file and $tmr_file"
+                return 0
+            fi
+            if [ "${GAMECTL_SKIP_SYSTEMCTL:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+                systemctl --user disable --now gamectl-epic-watch.timer 2>/dev/null || true
+            fi
+            rm -f -- "$tmr_file" "$svc_file"
+            if [ "${GAMECTL_SKIP_SYSTEMCTL:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+                systemctl --user daemon-reload 2>/dev/null || true
+            fi
+            echo "[VERIFIED] Removed Epic weekly watch timer."
+            ;;
+        status)
+            if [ ! -f "$svc_file" ] || [ ! -f "$tmr_file" ]; then
+                echo "epic_schedule=missing ($tmr_file)"
+                return 0
+            fi
+            local cal_line exec_line active_state="static-files-only"
+            cal_line=$(grep -E '^OnCalendar=' "$tmr_file" 2>/dev/null | head -n 1 | cut -d'=' -f2-)
+            exec_line=$(grep -E '^ExecStart=' "$svc_file" 2>/dev/null | head -n 1 | cut -d'=' -f2-)
+            if [ "${GAMECTL_SKIP_SYSTEMCTL:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+                active_state=$(systemctl --user is-enabled gamectl-epic-watch.timer 2>/dev/null || echo "inactive")
+            fi
+            printf 'epic_schedule=installed\n  timer      : %s\n  on_calendar: %s\n  exec_start : %s\n' \
+                "$active_state" "$cal_line" "$exec_line"
+            ;;
+        *)
+            echo "[ERROR] Unknown schedule action '$subcmd' (expected: install, remove, status)" >&2
+            return 1 ;;
+    esac
 }
 
 # --- [MODULE] src/stores/40_store_amazon.sh ---
@@ -17313,7 +18369,7 @@ search_stores_interactive() {
 
     export GAMECTL_PREVIEW_BIN="$SELF_BIN"
     local pick p_rc=0
-    pick=$(printf '%s' "$rows" | fzf --delimiter=$'\t' --with-nth=1,2,3,4,5,6 \
+    pick=$(printf '%s' "$rows" | fzf --delimiter=$'\t' --with-nth=1,3,4,6 \
         --border-label="  ╢ gamectl :: Cross-Store Catalog ($target_store) ╟  " --border-label-pos=2 \
         --header="Enter: Download via Store Adapter │ Esc: Return" --prompt="Cross-Store > " \
         --preview='"$GAMECTL_PREVIEW_BIN" --preview-search {2} {4} {6} {1}' \
@@ -17492,44 +18548,101 @@ _tui_open_claim_url() {
     fi
 }
 
+_tui_open_claim_urls() {
+    local modal_title="${1:-Free Game Claim}"
+    shift
+    local -a valid_urls=()
+    local u url_list=""
+    for u in "$@"; do
+        [[ "$u" == https://* ]] || continue
+        valid_urls+=("$u")
+        url_list+="${url_list:+$'\n'}$u"
+    done
+    [ "${#valid_urls[@]}" -gt 0 ] || { tui_modal_notice "$modal_title" "No valid HTTPS claim URLs selected."; return 1; }
+    if [ "${#valid_urls[@]}" -eq 1 ]; then
+        _tui_open_claim_url "$modal_title" "${valid_urls[0]}"
+        return $?
+    fi
+    if command -v xdg-open >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+        for u in "${valid_urls[@]}"; do
+            xdg-open "$u" >/dev/null 2>&1 &
+        done
+        tui_modal_notice "$modal_title" "Opened ${#valid_urls[@]} official claim page(s) in your browser:\n\n$url_list"
+    else
+        tui_modal_notice "$modal_title" "Open these ${#valid_urls[@]} official URL(s) in your browser to claim:\n\n$url_list"
+    fi
+}
+
 epic_free_games_interactive() {
     require_tui "Epic Free Games" || return $?
     local rows=""
-    rows=$(epic_free_games 2>/dev/null || true)
+    rows=$(epic_free_games --status 2>/dev/null || true)
     if [ -z "$rows" ]; then
         tui_modal_notice "Epic Weekly Free Games" "No active or upcoming Epic free promotions found (or offline with empty cache)."
         return 0
     fi
     local pick="" f_rc=0
-    pick=$(printf '%s\n' "$rows" | fzf --delimiter=$'\t' --with-nth=1,2,3 \
+    pick=$(printf '%s\n' "$rows" | fzf --delimiter=$'\t' --with-nth=1,2,3,4 \
+        --expect=alt-c \
         --border-label="  ╢ gamectl :: Epic Weekly Free Games ╟  " --border-label-pos=2 \
-        --header="Enter: Open Official Claim Page │ Esc: Return" --prompt="Epic Free > " \
+        --header="Enter: Open Checkout/Store │ Alt-C: Claim All Unclaimed │ Esc: Return" --prompt="Epic Free > " \
         --reverse) || f_rc=$?
     check_fzf_status "$f_rc" || return $?
     [ "$f_rc" -eq 130 ] || [ -z "$pick" ] && return 0
-    local e_title e_url
-    IFS=$'\t' read -r _ e_title _ _ e_url <<< "$pick"
-    _tui_open_claim_url "Epic Free Game :: $e_title" "$e_url"
+    local key_pressed="" selected_row=""
+    { IFS= read -r key_pressed; IFS= read -r selected_row; } <<< "$pick"
+    if [ "$key_pressed" = "alt-c" ]; then
+        tui_exec_action "Claim Epic Free Games" epic_claim_free_games
+        return 0
+    fi
+    [ -n "$selected_row" ] || return 0
+    local e_state e_title e_store_url e_checkout_url target_url
+    IFS=$'\t' read -r e_state _ e_title _ _ e_store_url e_checkout_url <<< "$selected_row"
+    if [ "$e_state" = "ACTIVE" ] && [ -n "$e_checkout_url" ]; then
+        target_url="$e_checkout_url"
+    else
+        target_url="$e_store_url"
+    fi
+    _tui_open_claim_url "Epic Free Game :: $e_title" "$target_url"
 }
 
 gog_free_games_interactive() {
     require_tui "GOG Free Games" || return $?
     local rows=""
-    rows=$(gog_free_games 2>/dev/null || true)
+    rows=$(gog_free_games --status 2>/dev/null || true)
     if [ -z "$rows" ]; then
         tui_modal_notice "GOG Giveaways & Free Catalog" "No GOG free titles available (or offline with empty cache)."
         return 0
     fi
     local pick="" f_rc=0
-    pick=$(printf '%s\n' "$rows" | fzf --delimiter=$'\t' --with-nth=1,3,4 \
-        --border-label="  ╢ gamectl :: GOG Giveaways & Free Games (Non-Demo) ╟  " --border-label-pos=2 \
-        --header="GIVEAWAY: Limited-time -100% │ FREE: Permanent │ Enter: Open Store │ Esc: Return" \
+    pick=$(printf '%s\n' "$rows" | fzf --multi --delimiter=$'\t' --with-nth=1,2,4,5 \
+        --expect=alt-c \
+        --border-label="  ╢ gamectl :: GOG Giveaways & Free Games (Standalone) ╟  " --border-label-pos=2 \
+        --header="Tab: Select │ Enter: Claim Selected │ Alt-C: Claim All Unclaimed │ Esc: Back" \
         --prompt="GOG Free > " --reverse) || f_rc=$?
     check_fzf_status "$f_rc" || return $?
     [ "$f_rc" -eq 130 ] || [ -z "$pick" ] && return 0
-    local g_title g_url
-    IFS=$'\t' read -r _ _ g_title _ g_url <<< "$pick"
-    _tui_open_claim_url "GOG Free :: $g_title" "$g_url"
+
+    local key_pressed="" sel_line="" g_url=""
+    local -a selected_urls=()
+    local line_no=0
+    while IFS= read -r sel_line; do
+        if [ "$line_no" -eq 0 ]; then
+            key_pressed="$sel_line"
+            line_no=1
+            continue
+        fi
+        [ -n "$sel_line" ] || continue
+        IFS=$'\t' read -r _ _ _ _ _ g_url <<< "$sel_line"
+        [ -n "$g_url" ] && selected_urls+=("$g_url")
+    done <<< "$pick"
+
+    if [ "$key_pressed" = "alt-c" ]; then
+        tui_exec_action "Claim All GOG Free Games" gog_claim_free_games --all-free --open-all
+        return 0
+    fi
+    [ "${#selected_urls[@]}" -gt 0 ] || return 0
+    _tui_open_claim_urls "GOG Free Claim (${#selected_urls[@]} game)" "${selected_urls[@]}"
 }
 
 _browse_store_owned_interactive() {
@@ -17546,7 +18659,7 @@ _browse_store_owned_interactive() {
         return 0
     fi
     local pick="" f_rc=0
-    pick=$(printf '%s\n' "$rows" | fzf --delimiter=$'\t' --with-nth=2,3,4,5 \
+    pick=$(printf '%s\n' "$rows" | fzf --delimiter=$'\t' --with-nth=3,4,5 \
         --border-label="  ╢ gamectl :: $store_label ╟  " --border-label-pos=2 \
         --header="Enter: Download [AVAILABLE] game into Library │ Esc: Return" --prompt="${store_lower^^} > " \
         --reverse) || f_rc=$?
@@ -17566,28 +18679,25 @@ _browse_store_owned_interactive() {
 browse_epic_owned_interactive() { _browse_store_owned_interactive "epic" "Epic Owned Library" "epic_list_owned"; }
 browse_gog_owned_interactive() { _browse_store_owned_interactive "gog" "GOG Owned Library" "gog_list_owned"; }
 
-store_hub_interactive() {
-    require_tui "Multi-Store & Auth Hub" || return $?
+store_accounts_interactive() {
+    require_tui "Store Accounts & Login" || return $?
     while true; do
-        local hub_entries
-        hub_entries=$(cat <<'EOF'
-auth-status	Auth Status — Check Steam/LuaTools, GOG, Epic & Amazon session readiness
-login-epic	Login Epic Games — Native OAuth authentication (gamectl-core)
-login-gog	Login GOG Galaxy — Native OAuth authentication (gamectl-core)
-login-amazon	Login Amazon Games — Delegate login to nile CLI
-login-luatools	Login LuaTools — Authenticate LuaTools code or refresh token
-epic-free	Epic Weekly Free Games — Radar for ACTIVE & UPCOMING free claims
-gog-free	GOG Giveaways & Free Games — Non-demo GIVEAWAY / FREE catalog radar
-epic-owned	Browse Owned Epic Library — View & download owned Epic games
-gog-owned	Browse Owned GOG Library — View & download owned GOG games
-gog-import	Import GOG Offline Installer — Extract setup.exe / installer.sh without login
-search-all	Cross-Store Search — Search Steam, GOG, Epic & Amazon catalogs together
+        local acct_entries
+        acct_entries=$(cat <<'EOF'
+auth-status	[STATUS]  Check All Store Auth Status — Steam/LuaTools, GOG, Epic & Amazon
+login-epic	[EPIC]    Login Epic Games            — Native OAuth (gamectl-core)
+login-gog	[GOG]     Login GOG Galaxy            — Native OAuth (gamectl-core)
+login-amazon	[AMAZON]  Login Amazon Games          — Delegate to nile CLI
+login-luatools	[STEAM]   Login LuaTools              — 6-char code or refresh token
 EOF
 )
         local pick="" p_rc=0
-        pick=$(tui_action_palette "Multi-Store & Auth Hub" "Select Store Service or Radar (Enter: Open │ Esc: Dashboard)" "$hub_entries" "" "Hub > ") || p_rc=$?
+        flush_tty_input
+        pick=$(printf '%s\n' "$acct_entries" | fzf --delimiter=$'\t' --with-nth=2 \
+            --border-label="  ╢ gamectl :: Store Accounts & Login ╟  " --border-label-pos=2 \
+            --header="Enter: Run │ Esc: Back" --prompt="Account > " --reverse 2>/dev/null) || p_rc=$?
+        check_fzf_status "$p_rc" || return $?
         [ "$p_rc" -eq 130 ] && return 0
-        [ "$p_rc" -ne 0 ] && return "$p_rc"
         [ -z "$pick" ] && continue
 
         local act="${pick%%$'\t'*}"
@@ -17604,16 +18714,46 @@ EOF
                 lt_tok=$(tui_prompt_input "LuaTools Login" "Enter 6-char code, refresh token, or JSON path (Esc: Cancel)" "" "Token > ") || lt_rc=$?
                 [ "$lt_rc" -ne 0 ] || [ -z "$lt_tok" ] && continue
                 tui_exec_interactive "LuaTools Auth" auth_hub_cli luatools "$lt_tok" || true ;;
+        esac
+    done
+}
+
+store_hub_interactive() {
+    require_tui "Store Hub" || return $?
+    while true; do
+        local hub_entries
+        hub_entries=$(cat <<'EOF'
+epic-free	[FREEBIES]  Epic Free Games & Claim     — Weekly freebies + Alt-C 1-click claim
+gog-free	[FREEBIES]  GOG Free Games & Claim      — Standalone freebies + Alt-C Claim All
+epic-owned	[LIBRARY]   Epic Owned Games            — Browse & download owned Epic games
+gog-owned	[LIBRARY]   GOG Owned Games             — Browse & download owned GOG games
+search-all	[SEARCH]    Cross-Store Search          — Search Steam, GOG, Epic & Amazon
+gog-import	[IMPORT]    Import GOG Offline Installer — Extract setup.exe / installer.sh
+accounts	[ACCOUNTS]  Store Accounts & Login      — Check status & login Epic, GOG, Amazon, LuaTools
+EOF
+)
+        local pick="" p_rc=0
+        flush_tty_input
+        pick=$(printf '%s\n' "$hub_entries" | fzf --delimiter=$'\t' --with-nth=2 \
+            --border-label="  ╢ gamectl :: Store Hub ╟  " --border-label-pos=2 \
+            --header="Enter: Open │ Esc: Dashboard" --prompt="Store > " --reverse 2>/dev/null) || p_rc=$?
+        check_fzf_status "$p_rc" || return $?
+        [ "$p_rc" -eq 130 ] && return 0
+        [ -z "$pick" ] && continue
+
+        local act="${pick%%$'\t'*}"
+        case "$act" in
             epic-free)  epic_free_games_interactive || return $? ;;
             gog-free)   gog_free_games_interactive || return $? ;;
             epic-owned) browse_epic_owned_interactive || return $? ;;
             gog-owned)  browse_gog_owned_interactive || return $? ;;
+            search-all) search_stores_interactive || return $? ;;
             gog-import)
                 local inst_path="" ip_rc=0
                 inst_path=$(tui_prompt_input "Import GOG Offline Installer" "Full path to setup_*.exe or *.sh installer (Esc: Cancel)" "" "Installer > ") || ip_rc=$?
                 [ "$ip_rc" -ne 0 ] || [ -z "$inst_path" ] && continue
                 tui_exec_action "Import GOG Offline Installer" install_gog_offline "$inst_path" || true ;;
-            search-all) search_stores_interactive || return $? ;;
+            accounts)   store_accounts_interactive || return $? ;;
         esac
     done
 }
