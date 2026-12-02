@@ -64,6 +64,7 @@ if [ -n "$SCRIPT_SOURCE" ] && [ "$SCRIPT_SOURCE" != "bash" ] && [ -f "$SCRIPT_SO
         SRC_BIN="$SRC_DIR/bin/gamectl"
         SRC_DEPOT_DL="$SRC_DIR/bin/gamectl-depot-dl"
         SRC_CORE_BIN="$SRC_DIR/bin/gamectl-core"
+        SRC_TUI_BIN="$SRC_DIR/bin/gamectl-tui"
     fi
 fi
 
@@ -96,6 +97,16 @@ if [ "$IS_LOCAL" = true ]; then
             else
                 echo "[INFO] Compiling MIT native core engine into bin/gamectl-core..."
                 "$SRC_DIR/scripts/build-core.sh" || true
+            fi
+        fi
+    fi
+    if [ -f "$SRC_DIR/scripts/build-tui.sh" ] && [ -d "$SRC_DIR/crates/gamectl-tui" ]; then
+        if [ ! -f "$SRC_TUI_BIN" ] || ! "$SRC_DIR/scripts/build-tui.sh" --check >/dev/null 2>&1; then
+            if [ "$DRY_RUN" = true ]; then
+                echo "[INFO] [DRY-RUN] Would compile native Ratatui cockpit TUI into bin/gamectl-tui"
+            else
+                echo "[INFO] Compiling native Ratatui cockpit TUI into bin/gamectl-tui..."
+                "$SRC_DIR/scripts/build-tui.sh" || true
             fi
         fi
     fi
@@ -301,6 +312,15 @@ detect_core_asset() {
     esac
 }
 
+detect_tui_asset() {
+    local arch="${GAMECTL_ARCH:-$(uname -m 2>/dev/null || echo unknown)}"
+    case "$arch" in
+        x86_64|amd64) printf '%s\n' "gamectl-tui-linux-x86_64" ;;
+        aarch64|arm64) printf '%s\n' "gamectl-tui-linux-aarch64" ;;
+        *) return 1 ;;
+    esac
+}
+
 verify_release_sha256() {
     local asset_name="$1" local_file="$2" sums_file="$3"
     [ -s "$sums_file" ] || return 0
@@ -354,6 +374,9 @@ if [ "$DRY_RUN" = true ]; then
         if [ -n "${SRC_CORE_BIN:-}" ] && [ -f "$SRC_CORE_BIN" ]; then
             echo "[INFO] [DRY-RUN] Would install native core engine to: $BIN_DIR/gamectl-core"
         fi
+        if [ -n "${SRC_TUI_BIN:-}" ] && [ -f "$SRC_TUI_BIN" ]; then
+            echo "[INFO] [DRY-RUN] Would install native Ratatui cockpit TUI to: $BIN_DIR/gamectl-tui"
+        fi
     else
         dry_asset="$(detect_depot_dl_asset 2>/dev/null || true)"
         if [ -n "$dry_asset" ]; then
@@ -366,6 +389,12 @@ if [ "$DRY_RUN" = true ]; then
             echo "[INFO] [DRY-RUN] Would download native core engine ($dry_core_asset) to: $BIN_DIR/gamectl-core"
         else
             echo "[INFO] [DRY-RUN] No prebuilt gamectl-core asset for host arch; would build from source or skip."
+        fi
+        dry_tui_asset="$(detect_tui_asset 2>/dev/null || true)"
+        if [ -n "$dry_tui_asset" ]; then
+            echo "[INFO] [DRY-RUN] Would download native Ratatui cockpit TUI ($dry_tui_asset) to: $BIN_DIR/gamectl-tui"
+        else
+            echo "[INFO] [DRY-RUN] No prebuilt gamectl-tui asset for host arch; would build from source or skip."
         fi
     fi
 else
@@ -384,6 +413,11 @@ else
             ln -sf "$SRC_CORE_BIN" "$BIN_DIR/gamectl-core"
             echo "[VERIFIED] Native core engine installed: $BIN_DIR/gamectl-core"
         fi
+        if [ -n "${SRC_TUI_BIN:-}" ] && [ -f "$SRC_TUI_BIN" ]; then
+            chmod +x "$SRC_TUI_BIN"
+            ln -sf "$SRC_TUI_BIN" "$BIN_DIR/gamectl-tui"
+            echo "[VERIFIED] Native Ratatui cockpit TUI installed: $BIN_DIR/gamectl-tui"
+        fi
     else
         echo "[INFO] Downloading standalone binary from $REPO_RAW_URL/bin/gamectl..."
         curl -fsSL "$REPO_RAW_URL/bin/gamectl" -o "$BIN_DIR/gamectl"
@@ -391,11 +425,13 @@ else
         ln -sf "$BIN_DIR/gamectl" "$BIN_DIR/game"
         depot_asset="$(detect_depot_dl_asset 2>/dev/null || true)"
         core_asset="$(detect_core_asset 2>/dev/null || true)"
+        tui_asset="$(detect_tui_asset 2>/dev/null || true)"
         sums_tmp="$(mktemp "${TMPDIR:-/tmp}/.gamectl-sums.tmp.XXXXXX")"
         trap 'rm -f "$sums_tmp"' EXIT
         curl -fsSL "$RELEASE_BASE_URL/SHA256SUMS" -o "$sums_tmp" 2>/dev/null || rm -f "$sums_tmp"
         install_release_binary "gamectl-depot-dl" "$depot_asset" "Depot downloader" "./scripts/build-depot-dl.sh" "$sums_tmp"
         install_release_binary "gamectl-core" "$core_asset" "Native core engine" "./scripts/build-core.sh" "$sums_tmp"
+        install_release_binary "gamectl-tui" "$tui_asset" "Native Ratatui cockpit TUI" "./scripts/build-tui.sh" "$sums_tmp"
         rm -f "$sums_tmp"
         trap - EXIT
     fi

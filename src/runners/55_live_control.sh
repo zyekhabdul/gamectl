@@ -486,12 +486,82 @@ attach_external_tool() {
     esac
 }
 
+stop_game_process() {
+    local force_kill=false _LIVE_SEL="" _LIVE_DRY=false rc=0
+    local -a pass=()
+    for arg in "$@"; do
+        case "$arg" in
+            --force|-f|--kill) force_kill=true ;;
+            *) pass+=("$arg") ;;
+        esac
+    done
+    _live_parse_sel_flags "Usage: gamectl live <stop|kill> <pid|game_dir|title> [--dry-run]" "${pass[@]}" || rc=$?
+    [ "$rc" -eq 2 ] && return 0; [ "$rc" -ne 0 ] && return "$rc"
+
+    local row sep=$'\x1f' r_pid r_title r_dir r_bin r_log r_inf r_scope r_sb target_pid
+    row=$(resolve_active_game_selector "$_LIVE_SEL") || return 1
+    IFS="$sep" read -r r_pid r_title r_dir r_bin r_log r_inf r_scope r_sb <<< "$row"
+    target_pid=$(resolve_game_target_pid "$r_pid" "$r_scope" "$r_bin")
+
+    if [ "$_LIVE_DRY" = true ]; then
+        echo "[INFO] [DRY-RUN] Would $([ "$force_kill" = true ] && echo "force-kill (SIGKILL)" || echo "stop (SIGTERM)") '$r_title' (PID: $r_pid)."
+        return 0
+    fi
+
+    _live_resume_raw "$r_pid" "$r_scope" "$target_pid"
+    if [ "$force_kill" = true ]; then
+        log_msg "WARN" "LIVE" "Force-killing '$r_title' (PID $r_pid)..."
+        if [ -n "$r_scope" ] && command -v systemctl >/dev/null 2>&1; then
+            systemctl --user kill -s SIGKILL "${r_scope}.scope" 2>/dev/null || true
+            systemctl --user stop --no-block "${r_scope}.scope" 2>/dev/null || true
+        fi
+        kill -9 "$r_pid" 2>/dev/null || true
+        if [ -d "$r_dir/pfx" ]; then
+            local ws_bin
+            ws_bin="$(get_wineserver_bin "$(find_runner "$r_dir" 2>/dev/null || true)" 2>/dev/null || true)"
+            [ -n "$ws_bin" ] && WINEPREFIX="$r_dir/pfx" "$ws_bin" -k 2>/dev/null || true
+        fi
+        rm -f "$r_inf" "${r_inf%.info}.paused" 2>/dev/null || true
+        declare -F record_game_exit_event >/dev/null 2>&1 && record_game_exit_event "$r_pid" "$r_title" "$r_dir" "$r_log"
+        notify_tui_listeners
+        echo "[VERIFIED] Force-killed '$r_title' (PID $r_pid)."
+        return 0
+    fi
+
+    log_msg "INFO" "LIVE" "Stopping '$r_title' (PID $r_pid)..."
+    if [ -n "$r_scope" ] && command -v systemctl >/dev/null 2>&1; then
+        systemctl --user stop --no-block "${r_scope}.scope" 2>/dev/null || true
+    fi
+    kill "$r_pid" 2>/dev/null || true
+    local wait_cnt=0
+    while is_pid_running "$r_pid" && [ "$wait_cnt" -lt 6 ]; do
+        sleep 0.2
+        wait_cnt=$((wait_cnt + 1))
+    done
+    if [ -d "$r_dir/pfx" ]; then
+        local ws_bin
+        ws_bin="$(get_wineserver_bin "$(find_runner "$r_dir" 2>/dev/null || true)" 2>/dev/null || true)"
+        [ -n "$ws_bin" ] && WINEPREFIX="$r_dir/pfx" "$ws_bin" -w 2>/dev/null || true
+    fi
+    if ! is_pid_running "$r_pid"; then
+        rm -f "$r_inf" "${r_inf%.info}.paused" 2>/dev/null || true
+        declare -F record_game_exit_event >/dev/null 2>&1 && record_game_exit_event "$r_pid" "$r_title" "$r_dir" "$r_log"
+        notify_tui_listeners
+        echo "[VERIFIED] Stopped '$r_title' (PID $r_pid)."
+        return 0
+    fi
+    echo "[WARN] Process PID $r_pid still alive after SIGTERM; use 'kill' for SIGKILL." >&2
+    return 1
+}
+
 live_cli() {
     local sub="${1:-status}"; shift || true
     case "$sub" in
         pause) pause_game_process "$@" ;;
         resume) resume_game_process "$@" ;;
         toggle-pause|toggle) toggle_game_pause "$@" ;;
+        stop) stop_game_process "$@" ;;
+        kill) stop_game_process --force "$@" ;;
         attach) attach_external_tool "$@" ;;
         status)
             local sep=$'\x1f' r_pid r_title r_dir r_bin r_log r_inf r_scope target_pid state sb count=0
@@ -504,7 +574,7 @@ live_cli() {
             done < <(list_active_games)
             [ "$count" -eq 0 ] && echo "No active games running."
             return 0 ;;
-        help|--help|-h) echo "Usage: gamectl live <pause|resume|toggle-pause|status|attach> [args...]"; return 0 ;;
+        help|--help|-h) echo "Usage: gamectl live <pause|resume|toggle-pause|stop|kill|status|attach> [args...]"; return 0 ;;
         *) echo "[ERROR] Unknown live subcommand: $sub" >&2; return 1 ;;
     esac
 }

@@ -87,20 +87,26 @@ EOF
         selection=$(echo "$entries" | fzf \
             --delimiter=$'\t' \
             --with-nth=2,3 \
+            --expect=ctrl-s \
             --border-label="  ╢ gamectl :: Wrappers : $title ╟  " \
             --border-label-pos=2 \
-            --header="Enter: Toggle/Select │ Esc: Save & Return" \
+            --header="Enter: Toggle/Select │ Ctrl-S: Save & Return │ Esc: Cancel" \
             --prompt="Wrappers > " \
             --reverse 2>/dev/null) || fzf_rc=$?
 
         check_fzf_status "$fzf_rc" || return $?
-        local opt
+        local opt="" trigger_key=""
         if [ "$fzf_rc" -eq 130 ]; then
-            opt="9"
+            opt="0"
         elif [ -z "$selection" ]; then
             continue
         else
-            opt=$(echo "$selection" | cut -f1 | tr -d '[:space:]')
+            trigger_key=$(echo "$selection" | head -n 1)
+            if [ "$trigger_key" = "ctrl-s" ]; then
+                opt="9"
+            else
+                opt=$(echo "$selection" | sed -n '2p' | cut -f1 | tr -d '[:space:]')
+            fi
         fi
 
         case "$opt" in

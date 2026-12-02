@@ -80,7 +80,9 @@ preview_dashboard() {
     echo "  ${UI_CYAN}Win Runner  ${UI_RST}: $runner_str"
     echo "  ${UI_CYAN}GBE Fork    ${UI_RST}: $gbe_status ${UI_DIM}(Linux x64: $([ -n "$gbe_l64" ] && echo "OK" || echo "MISSING") | Win x64: $([ -n "$gbe_w64" ] && echo "OK" || echo "MISSING"))${UI_RST}"
     echo "  ${UI_CYAN}Tooling     ${UI_RST}: GameMode $w_gm • MangoHud $w_hud • Gamescope $w_scope"
-    echo "  ${UI_CYAN}Bridge (Opt)${UI_RST}: SLSsteam $sls_status • Steam Client $steam_status"
+    if [ -f "$sls_cfg" ] || [ "$steam_live" -eq 1 ]; then
+        echo "  ${UI_CYAN}Bridge (Opt)${UI_RST}: SLSsteam $sls_status • Steam Client $steam_status"
+    fi
     echo
 
     case "$item_key" in
@@ -128,7 +130,7 @@ preview_dashboard() {
             echo
             echo "  ${UI_DIM}Quick Shortcuts:${UI_RST}"
             echo "  • ${UI_CYAN}Ctrl-I${UI_RST} Inject GBE Fork   • ${UI_CYAN}Ctrl-O${UI_RST} Wrappers & Overrides"
-            echo "  • ${UI_CYAN}Ctrl-P${UI_RST} LAN Persona       • ${UI_CYAN}Ctrl-S${UI_RST} Savegame Snapshots"
+            echo "  • ${UI_CYAN}Ctrl-P${UI_RST} LAN Persona       • ${UI_CYAN}Ctrl-B${UI_RST} Save Snapshot • ${UI_CYAN}Ctrl-S${UI_RST} Remote Sync"
             ;;
         *2*|*SEARCH*|*PENCARIAN*)
             echo "${UI_BOX}╭─ SELECTED MODULE: [02] MULTI-STORE CATALOG & PROTONDB ╮${UI_RST}"

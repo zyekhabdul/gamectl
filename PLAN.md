@@ -1,3 +1,121 @@
+# ACTIVE PLAN: STRANGLER-FIG RUST CORE & TUI EVOLUTION (WP46 - WP49)
+
+- **Governed By**: `docs/SOVEREIGN_ORIGINAL_PURPOSE.md`, `docs/IDEAS.md`
+- **Arsitektur Keputusan**: **Strangler Fig Hybrid (Rust Core + Ratatui TUI, Bash sebagai Linux Runtime Driver)**
+  - **Mengapa tidak 100% Bash**: 4 modul inti sudah mendekati batas `600 LOC` (`50_launcher.sh` 597, `14_saves.sh` 592, `70_dashboard.sh` 590, `55_live_control.sh` 580); fitur `docs/IDEAS.md` (Windows shared core, `/proc/<pid>/mem` scanner, live `Gauge`/TUI, `gamectl remote` HTTP/WS, `save-diff`) tidak layak dibangun di Bash + `fzf`.
+  - **Mengapa tidak Big-Bang Rewrite 100%**: 259 tes regresi (`test_cli.sh` 148, `test_remediation.sh` 68, `unittest` 43) menjaga stabilitas orkestrasi Linux (`umu-run`, `proton`, `bwrap`, `systemd-run`, `wineserver`, `innoextract`). Logic berat, UX, dan fitur lintas-OS dimigrasikan bertahap ke Rust sementara Bash tetap mengurus eksekusi runner Linux hingga fase Windows.
+- **Baseline Terpasang Saat Ini (Pre-WP46)**:
+  - `crates/gamectl-tui` (`bin/gamectl-tui`, `scripts/build-tui.sh`, `Makefile` `build-tui`, `install.sh`, routing `src/main.sh`, tab `4 Live HUD` auto-tail `250ms` + bypass `fzf` HUD via `50_launcher.sh` `--no-hud`) sudah aktif dan lulus verifikasi penuh.
+  - Item Tier 1 `docs/IDEAS.md` yang sudah selesai di WP sebelumnya: `WP44A` (Store-Aware Action Palette, Epic/GOG Freebies Radar) & `WP44B` (`Real Child-PID`, `SIGSTOP/SIGCONT`, `gamectl trainer`, `scanmem/PINCE/ceserver` bridge, `ptrace_scope` probe).
+- **Kendala Toolchain Lokal**: Kompilasi Rust di host `thinkpad-arch` (`rustc 1.100.0` / `libLLVM.so.23.1`) wajib memakai `CARGO_BUILD_JOBS=1` dan `CARGO_PROFILE_DEV_DEBUG=0` (sudah di-enforce di `scripts/build-core.sh` dan `scripts/build-tui.sh`).
+
+---
+
+## URUTAN PRIORITAS WORK PACKET AKTIF
+
+1. **WP46 — Native Ratatui Cockpit Completion, Fast Rust Library Scanner & Packaging Parity** *(Prioritas #1 — Dampak Tertinggi UX & Performa)*
+2. **WP47 — Modern Linux Runtime Pipeline, Multi-Channel Proton & Sovereign Profile** *(Prioritas #2 — Sisa Tier 1 `docs/IDEAS.md`)*
+3. **WP48 — Native Memory Engine (`crates/gamectl-mem`), Cheat Wizard & Save Time-Machine** *(Prioritas #3 — Tier 2 `docs/IDEAS.md`)*
+4. **WP49 — Windows Shared Core (`x86_64-pc-windows-msvc`), Phone Mini-Deck & Ephemeral CoW** *(Prioritas #4 — Tier 2/3 Cross-Platform)*
+
+---
+
+# WORK PACKET 46: NATIVE RATATUI COCKPIT COMPLETION & FAST RUST SCANNER
+
+- **Track**: UX / Performance / Distribution Parity (WP46)
+- **Status**: PLANNED [1/6 BASELINE READY — 5 PACKETS PENDING]
+- **Target Files**:
+  - **Rust (`crates/gamectl-core/`, `crates/gamectl-tui/`)**: scanner JSON/TSV di `gamectl-core`, native tabs (`Store`, `Downloads`, `System`, `Settings`) + mouse capture di `gamectl-tui`.
+  - **Bash, Packaging & CI**: `src/steam/20_discovery.sh`, `completions/gamectl.bash`, `packaging/arch/PKGBUILD`, `packaging/aur-git/PKGBUILD`, `packaging/debian/build-deb.sh`, `flake.nix`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `tests/test_cli.sh`.
+
+### [x] Packet 46-0 (Baseline): Multi-Pane Ratatui Prototype, Entrypoint Routing & Auto-Tail Live HUD
+- **Status**: DONE — Terverifikasi (`cargo test 4/4`, `clippy 0 warnings`, E2E PTY `Launch -> 4 Live HUD`, `test_cli.sh 148/148`, `test_remediation.sh 68/68`, `unittest 43/43`).
+
+### [ ] Packet 46-1: Native Fast Library Scanner (`gamectl-core scan`) & Sub-50ms TUI Startup
+- **Masalah**: `gamectl-tui` saat ini memanggil subprocess `bin/gamectl --list` (`src/steam/20_discovery.sh`, 453 LOC) yang memakan `1.5s–5s` pada cold cache karena banyak fork subshell Bash.
+- **Langkah Teknis**:
+  1. Tambahkan modul scanner lintas-library (`~/Games`, `~/.config/gamectl/libraries`, Steam `libraryfolders.vdf` + `appmanifest_*.acf`, `goggame-*.info` / `gog_installed.json`, Epic/Amazon manifests) di `crates/gamectl-core` (`gamectl-core scan --json|--tsv`) dengan kontrak deduplikasi symlink & validasi kontrol karakter identik dengan `20_discovery.sh`.
+  2. Gunakan `gamectl-core scan --tsv` langsung di `crates/gamectl-tui/src/data.rs` (fallback ke `gamectl --list` bila `gamectl-core` belum tersedia).
+  3. Tambahkan parity test di `tests/test_tui_safety.py` / `cargo test` membandingkan hasil scan Rust vs `20_discovery.sh`.
+- **Definition of Done (DoD)**:
+  - Cold scan library turun dari `>1.5s` menjadi `<100ms` dan seluruh test scanner (`test_tui_safety.py`, `test_cli.sh`) lulus Exit 0.
+
+### [ ] Packet 46-2: Native Tab `3 Downloads` (Live `Gauge` Progress + Controls)
+- **Masalah**: Tab `3 Downloads` saat ini masih memanggil `gamectl downloads` (keluar ke `fzf`).
+- **Langkah Teknis**:
+  1. Baca langsung `$XDG_RUNTIME_DIR/staging/*/{status.info,download.log}` dan Steam `appmanifest_*.acf` (`StateFlags`, `BytesDownloaded`, `BytesToDownload`) di `crates/gamectl-tui/src/data.rs` tiap tick `250ms`.
+  2. Render list download aktif + Ratatui `Gauge` (persen, MB/GB, status `RUNNING`/`PAUSED`/`STALLED`, tail 10 baris `download.log`) di tab `3 Downloads`.
+  3. Tambahkan kontrol langsung: `p` Pause/Resume (`SIGSTOP`/`SIGCONT` ke PID downloader), `x` Cancel/Cleanup staging.
+- **Definition of Done (DoD)**:
+  - Download progress ter-render real-time di tab `3 Downloads` tanpa keluar ke `fzf`, terverifikasi lewat PTY & unit test parser staging/ACF.
+
+### [ ] Packet 46-3: Native Tab `2 Store` (Search, Freebies Radar, Owned Epic/GOG & Install)
+- **Masalah**: Tab `2 Store` masih keluar dari Ratatui ke `fzf` (`search`, `store-hub`, `epic free`, `gog free`).
+- **Langkah Teknis**:
+  1. Pindahkan state input pencarian + fetch async (`background thread`) untuk Steam Store API + ProtonDB, Epic/GOG Freebies (`gamectl epic free --json`, `gamectl gog free --json`), dan Owned Libraries (`gamectl epic list --json`, `gamectl gog list --json`) ke dalam tab `2 Store`.
+  2. Sediakan sub-view switchable (`[Search] [Freebies] [Owned]`) + badge `[INSTALLED]` / `[AVAILABLE]` + tipe `GAME`/`DLC`, serta tombol `[i] Install` yang langsung men-spawn `gamectl download` / `store download` lalu memindahkan fokus ke tab `3 Downloads`.
+- **Definition of Done (DoD)**:
+  - Pencarian game, cek freebies, dan trigger install berjalan penuh di dalam Ratatui tanpa fallback `fzf`.
+
+### [ ] Packet 46-4: Native Tab `5 Settings` & `6 System` (Logs Viewer, Doctor Audit & Guided Setup)
+- **Masalah**: Pemula yang melihat `GBE:PARTIAL` atau `Win Runner: MISSING` belum dipandu satu layar dengan tombol aksi langsung; viewer `logs` & `doctor` masih keluar ke terminal/fzf.
+- **Langkah Teknis**:
+  1. Render `$XDG_RUNTIME_DIR/gamectl.log` secara auto-tail + filter level (`INFO`/`WARN`/`ERROR`) dan hasil `gamectl doctor` dalam panel scrollable di tab `6 System`.
+  2. Di tab `5 Settings` (dan banner onboarding saat komponen kurang), tampilkan status interaktif + tombol 1-tekan untuk `Install GE-Proton`, `Setup GBE Fork`, `Setup ScreamAPI`, edit `Global LAN Persona`, `Wrappers`, dan `Custom Library Paths` langsung di Ratatui.
+  3. Aktifkan `EnableMouseCapture` di `crossterm` untuk klik tab `1-6`, pilih baris list, dan scroll wheel di Live HUD & Logs.
+- **Definition of Done (DoD)**:
+  - Seluruh tab `1..6` di `gamectl-tui` beroperasi penuh secara native (mouse + keyboard) tanpa melompat ke `fzf`.
+
+### [ ] Packet 46-5: Packaging, Completions & CI/Release Parity untuk `gamectl-tui`
+- **Masalah**: `packaging/` (`PKGBUILD`, `build-deb.sh`, `flake.nix`), `completions/gamectl.bash`, dan `.github/workflows/` belum menyertakan `gamectl-tui` maupun subcommand baru (`store-hub`, `--legacy-tui`, `live stop|kill`).
+- **Langkah Teknis**:
+  1. Tambahkan build & install `gamectl-tui` pada `packaging/arch/PKGBUILD`, `packaging/aur-git/PKGBUILD`, `packaging/debian/build-deb.sh`, `flake.nix`, `.github/workflows/ci.yml`, dan `.github/workflows/release.yml` (asset `gamectl-tui-linux-x86_64` / `aarch64` + `SHA256SUMS`).
+  2. Sinkronkan `completions/gamectl.bash` untuk `store-hub`, `--legacy-tui`, `tui`, dan `live <stop|kill>`.
+  3. Perbarui `tests/test_cli.sh` (kontrak packaging + completion sync + `install.sh` asset parity untuk `gamectl-tui`).
+- **Definition of Done (DoD)**:
+  - `make lint`, `make test`, dan kontrak packaging/CI di `test_cli.sh` lulus Exit 0.
+
+---
+
+# WORK PACKET 47: MODERN LINUX RUNTIME PIPELINE & SOVEREIGN PROFILE (`IDEAS.md` TIER 1)
+
+- **Track**: Runtime Pipeline & Steam-Replacement Retention (WP47)
+- **Status**: PLANNED [BACKLOG]
+- **Basis**: `docs/IDEAS.md` Domain G (Items 16-20) & Inovasi #5 (`Playtime` + `Achievements`), dengan disiplin `<600 LOC` di modul Bash (logic data baru diletakkan di `gamectl-core` / modul runner terpisah, tidak menumpuk ke `50_launcher.sh` yang sudah `597/600 LOC`).
+- **Scope Paket**:
+  1. **Packet 47-1 (Kernel & Display Stack)**: Probe `/dev/ntsync` di `60_doctor.sh`, tambah toggle `PROTON_USE_NTSYNC=1`, `PROTON_ENABLE_WAYLAND=1`, `PROTON_ENABLE_HDR=1`, dan `ENABLE_VKBASALT=1` di `40_wrappers.sh`, `45_wrapper_tui.sh`, dan `gamectl-tui` Settings/Wrappers.
+  2. **Packet 47-2 (Upscaler & Frame-Gen Opt-in)**: Adapter opsional `lsfg-vk` (`--lsfg` / `lsfg=1`) dan proxy DLL `OptiScaler` di `41_proton_prefix.sh` — wajib melewati **Anti-Cheat Hard-Stop Guard** dan backup atomik `*.orig_gamectl`.
+  3. **Packet 47-3 (Multi-Channel Proton Manager)**: Perluas `43_proton_manager.sh` (`555/600 LOC`, pecah helper bila perlu) untuk mendukung channel **`Proton-CachyOS`** di samping `GE-Proton`, dengan probe kapabilitas CPU `x86-64-v3/v4` dan verifikasi SHA checksum rilis.
+  4. **Packet 47-4 (Offline Sovereign Profile di `gamectl-core`)**: Akumulasi durasi sesi ke `~/.local/share/gamectl/playtime.json` (dipanggil dari exit hook watchdog + ditampilkan di `gamectl-tui` Game Details) dan **Offline Achievement Watcher** membaca `achievements.json` GBE Fork + toast `notify-send`.
+
+---
+
+# WORK PACKET 48: NATIVE MEMORY ENGINE (`crates/gamectl-mem`), CHEAT WIZARD & SAVE TIME-MACHINE (`IDEAS.md` TIER 2)
+
+- **Track**: In-Gameplay Memory Toolkit & Save Forensics (WP48)
+- **Status**: PLANNED [BACKLOG]
+- **Basis**: `docs/IDEAS.md` Domain A, Domain D, Inovasi #2/#4/#6, & Section 7.1.
+- **Scope Paket**:
+  1. **Packet 48-1 (`crates/gamectl-mem` Terpisah)**: Implementasi crate/binary opsional terpisah `gamectl-mem` (`/proc/<pid>/maps` + `/proc/<pid>/mem` untuk `i8..f64`, string, AOB wildcard `??`, multi-pass scan, write & freeze loop `50-250ms` terikat ke lifecycle `active_games/*.info`). Tetap jaga `unsafe_code = "deny"` di `gamectl-core`.
+  2. **Packet 48-2 (Guided Cheat Wizard & `±256B` Struct Explorer di `gamectl-tui`)**: Wizard step-by-step + tabel live neighbor `i32`/`f32` berkedip di `gamectl-tui` + format portabel `$gdir/.cheats.json` (build-hash `AppID + SHA-256` verified) + importer subset `.CT` XML -> toggle `ON/OFF` ala `DeckyTrainers`.
+  3. **Packet 48-3 (Save Time-Machine & `gamectl save-diff`)**: Named checkpoint (`pre-cheat`, `before-boss`), `--reflink=auto` branching (`14_saves.sh` atau subcommand Rust di `gamectl-core` karena `14_saves.sh` sudah `592/600 LOC`), serta offline diff tool (`JSON`/`INI`/`SQLite`/biner mentah) antar snapshot.
+
+---
+
+# WORK PACKET 49: WINDOWS SHARED CORE, PHONE MINI-DECK & EPHEMERAL COW (`IDEAS.md` TIER 2/3)
+
+- **Track**: Cross-Platform Windows & Ecosystem Differentiators (WP49)
+- **Status**: PLANNED [BACKLOG]
+- **Basis**: `docs/IDEAS.md` Domain H, Inovasi #1/#3/#7/#8, dan superseding `docs/archive/RFC_WINDOWS_SUPPORT.md`.
+- **Scope Paket**:
+  1. **Packet 49-1 (Windows Shared Core & TUI)**: Build `gamectl-core` & `gamectl-tui` target `x86_64-pc-windows-msvc`, wrapper tipis `gamectl.cmd` / `gamectl.ps1`, Win32 Job Objects, `NtSuspendProcess`/`NtResumeProcess`, NTFS Directory Junction tanpa hak Admin, serta `gamectl-mem.exe` terisolasi untuk mencegah false-positive Windows Defender.
+  2. **Packet 49-2 (Phone Companion Mini-Deck `gamectl remote`)**: Ephemeral HTTP/WebSocket micro-server di `gamectl-core` dengan QR code + PIN sekali pakai untuk control tanpa Alt-Tab (Pause/Resume, Freeze toggles, Quick Save, Live Log).
+  3. **Packet 49-3 (Ephemeral CoW & Telemetry)**: Mode `launch --ephemeral` (`fuse-overlayfs` / Btrfs snapshot dengan prompt Commit/Discard saat exit), `cgroups v2` `MemoryHigh` anti-OOM guard + live RAM/CPU chart di `gamectl-tui` `4 Live HUD`, dan hook opsional `gpu-screen-recorder`.
+
+---
+
+# ARCHIVE: COMPLETED WORK PACKETS (WP45 & WP44A)
+
 # WORK PACKET 45: NATIVE RUST GOG ENGINE (`gamectl-core gog`) & STANDALONE GOG ADAPTER
 
 - **Track**: Feature / Sovereign Standalone Multi-Store Engine (WP45 — Opsi A Full Native GOG)

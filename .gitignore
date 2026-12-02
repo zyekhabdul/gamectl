@@ -11,6 +11,8 @@ bin/gamectl-depot-dl
 bin/gamectl-depot-dl.exe
 bin/gamectl-core
 bin/gamectl-core.exe
+bin/gamectl-tui
+bin/gamectl-tui.exe
 target/
 crates/**/target/
 packaging/debian/*.deb

@@ -1,6 +1,43 @@
 # Minimal subshell exports: previews dispatch via "$GAMECTL_PREVIEW_BIN" --preview*; keep only contract-pinned functions.
 export -f pull_save_remote remote_sync_interactive manage_game_fixes_interactive preview_fix_entry
 
+resolve_tui_bin() {
+    if [ "${GAMECTL_TUI_BIN+set}" = "set" ]; then
+        [ -n "$GAMECTL_TUI_BIN" ] && [ -x "$GAMECTL_TUI_BIN" ] && { echo "$GAMECTL_TUI_BIN"; return 0; }
+        return 1
+    fi
+    if command -v gamectl-tui >/dev/null 2>&1; then
+        command -v gamectl-tui
+        return 0
+    fi
+    local self_dir="" candidate=""
+    [ -n "${SELF_BIN:-}" ] && self_dir="$(dirname "$SELF_BIN")"
+    for candidate in \
+        "${self_dir:+$self_dir/gamectl-tui}" \
+        "${self_dir:+$self_dir/../bin/gamectl-tui}" \
+        "$HOME/.local/bin/gamectl-tui" \
+        "/usr/local/bin/gamectl-tui" \
+        "/usr/bin/gamectl-tui"; do
+        if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+launch_preferred_tui() {
+    if [ -t 0 ] && [ -t 1 ] && [ "${GAMECTL_TUI_MODE:-auto}" != "legacy" ] && [ "${GAMECTL_TUI_MODE:-auto}" != "fzf" ]; then
+        local tui_bin=""
+        tui_bin="$(resolve_tui_bin 2>/dev/null || true)"
+        if [ -n "$tui_bin" ] && [ -x "$tui_bin" ]; then
+            GAMECTL_BIN="$SELF_BIN" "$tui_bin" "$@"
+            return $?
+        fi
+    fi
+    dashboard_menu
+}
+
 # Top-level Menu
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 case "${1:-}" in
@@ -124,8 +161,18 @@ case "${1:-}" in
         fi
         ;;
     get-steam-shortcuts) get_steam_shortcuts_vdf ;;
-    dashboard|menu|--dashboard)
+    dashboard|menu|--dashboard|tui|--tui)
+        launch_preferred_tui
+        ;;
+    --legacy-tui|legacy-tui|--fzf|dashboard-fzf)
         dashboard_menu
+        ;;
+    store-hub|storehub)
+        enter_tui_screen
+        hub_rc=0
+        store_hub_interactive || hub_rc=$?
+        exit_tui_screen
+        [ "$hub_rc" -ne 0 ] && [ "$hub_rc" -ne 1 ] && [ "$hub_rc" -ne 130 ] && exit "$hub_rc"
         ;;
     library|list-ui)
         library_menu true
@@ -383,9 +430,17 @@ case "${1:-}" in
                 done
             fi
         else
-            enter_tui_screen
-            manage_active_processes_interactive
-            exit_tui_screen
+            hud_tui_bin=""
+            if [ "${GAMECTL_TUI_MODE:-auto}" != "legacy" ] && [ "${GAMECTL_TUI_MODE:-auto}" != "fzf" ]; then
+                hud_tui_bin="$(resolve_tui_bin 2>/dev/null || true)"
+            fi
+            if [ -n "$hud_tui_bin" ] && [ -x "$hud_tui_bin" ]; then
+                GAMECTL_BIN="$SELF_BIN" "$hud_tui_bin" --tab hud
+            else
+                enter_tui_screen
+                manage_active_processes_interactive
+                exit_tui_screen
+            fi
         fi
         ;;
     downloads|--downloads|download-status|--download-status)
@@ -521,7 +576,7 @@ case "${1:-}" in
         print_cli_help
         ;;
     *)
-        dashboard_menu
+        launch_preferred_tui
         ;;
 esac
 fi

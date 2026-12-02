@@ -1,4 +1,4 @@
-.PHONY: help build build-depot-dl build-core test lint clean distclean pkg-deb pkg-aur pkg-all install uninstall
+.PHONY: help build build-depot-dl build-core build-tui test lint clean distclean pkg-deb pkg-aur pkg-all install uninstall
 
 help:
 	@echo "gamectl - Sovereign TUI Game Manager & Launcher for Linux"
@@ -7,6 +7,7 @@ help:
 	@echo "  make build          - Compile modular sources into standalone bin/gamectl"
 	@echo "  make build-depot-dl - Compile native Rust Steam CDN depot downloader"
 	@echo "  make build-core     - Compile MIT native Rust core engine (gamectl-core)"
+	@echo "  make build-tui      - Compile native Ratatui cockpit TUI (gamectl-tui)"
 	@echo "  make test           - Execute regression & integrity test suite"
 	@echo "  make lint           - Validate bash syntax on all modules"
 	@echo "  make pkg-deb        - Build Debian/Ubuntu .deb package"
@@ -21,12 +22,16 @@ build:
 	./scripts/build.sh
 	@if [ -f ./scripts/build-depot-dl.sh ]; then ./scripts/build-depot-dl.sh --check >/dev/null 2>&1 || ./scripts/build-depot-dl.sh; fi
 	@if [ -f ./scripts/build-core.sh ]; then ./scripts/build-core.sh --check >/dev/null 2>&1 || ./scripts/build-core.sh; fi
+	@if [ -f ./scripts/build-tui.sh ]; then ./scripts/build-tui.sh --check >/dev/null 2>&1 || ./scripts/build-tui.sh; fi
 
 build-depot-dl:
 	./scripts/build-depot-dl.sh
 
 build-core:
 	./scripts/build-core.sh
+
+build-tui:
+	./scripts/build-tui.sh
 
 test:
 	./tests/test_cli.sh < /dev/null
@@ -71,7 +76,7 @@ install:
 	./install.sh
 
 uninstall:
-	rm -f $(HOME)/.local/bin/gamectl $(HOME)/.local/bin/game $(HOME)/.local/bin/gamectl-depot-dl $(HOME)/.local/bin/gamectl-core
+	rm -f $(HOME)/.local/bin/gamectl $(HOME)/.local/bin/game $(HOME)/.local/bin/gamectl-depot-dl $(HOME)/.local/bin/gamectl-core $(HOME)/.local/bin/gamectl-tui
 	rm -f $(HOME)/.local/share/bash-completion/completions/gamectl $(HOME)/.local/share/bash-completion/completions/game
 	rm -f $(HOME)/.local/share/applications/gamectl.desktop
 
@@ -82,6 +87,9 @@ clean:
 	fi
 	@if [ -f crates/gamectl-core/Cargo.toml ] && command -v cargo >/dev/null 2>&1; then \
 		cargo clean --manifest-path crates/gamectl-core/Cargo.toml; \
+	fi
+	@if [ -f crates/gamectl-tui/Cargo.toml ] && command -v cargo >/dev/null 2>&1; then \
+		cargo clean --manifest-path crates/gamectl-tui/Cargo.toml; \
 	fi
 
 distclean: clean

@@ -126,14 +126,14 @@ dashboard_menu() {
 
         local menu_entries
         menu_entries=$(cat <<EOF
-1	${UI_PURPLE}[01]${UI_RST} ${UI_BOLD}GAME LIBRARY${UI_RST}	${UI_DIM}Browse, inject and launch installed games${UI_RST}
-2	${UI_PURPLE}[02]${UI_RST} ${UI_BOLD}STORE CATALOG SEARCH${UI_RST}	${UI_DIM}Search Steam & Multi-Store (GOG/Epic/Amazon) + ProtonDB${UI_RST}
-3	${UI_PURPLE}[03]${UI_RST} ${UI_BOLD}DOWNLOAD MONITOR${UI_RST}	${UI_DIM}Track Standalone CDN & Steam download telemetry${UI_RST}
-4	${UI_PURPLE}[04]${UI_RST} ${UI_BOLD}STEAM ACF ADOPTION & ASSET MANAGER${UI_RST}	${UI_DIM}Adopt physical files, shaders & bridge downloads${UI_RST}
-5	${UI_PURPLE}[05]${UI_RST} ${UI_BOLD}GLOBAL SETTINGS${UI_RST}	${UI_DIM}Configure LAN persona, default wrappers & remote host${UI_RST}
-6	${UI_PURPLE}[06]${UI_RST} ${UI_BOLD}SYSTEM DIAGNOSTICS${UI_RST}	${UI_DIM}Audit 7-layer dependencies, runners & GPU health${UI_RST}
-7	${UI_PURPLE}[07]${UI_RST} ${UI_BOLD}ACTIVITY LOGS${UI_RST}	${UI_DIM}Inspect operational events, runner traces & error history${UI_RST}
-8	${UI_PURPLE}[08]${UI_RST} ${UI_BOLD}STORES, AUTH & FREEBIES${UI_RST}	${UI_DIM}Epic/GOG login, free games radar, owned libraries & import${UI_RST}
+1	${UI_PURPLE}[01]${UI_RST} ${UI_BOLD}GAME LIBRARY${UI_RST}	${UI_DIM}Launch, configure & manage installed games${UI_RST}
+2	${UI_PURPLE}[02]${UI_RST} ${UI_BOLD}STEAM SEARCH & INSTALL${UI_RST}	${UI_DIM}Search Steam catalog + ProtonDB & download standalone${UI_RST}
+3	${UI_PURPLE}[03]${UI_RST} ${UI_BOLD}DOWNLOAD MONITOR${UI_RST}	${UI_DIM}Track active & staged game downloads${UI_RST}
+4	${UI_PURPLE}[04]${UI_RST} ${UI_BOLD}STEAM BRIDGE & ASSETS${UI_RST}	${UI_DIM}Optional Steam ACF adoption & shader tools${UI_RST}
+5	${UI_PURPLE}[05]${UI_RST} ${UI_BOLD}GLOBAL SETTINGS${UI_RST}	${UI_DIM}LAN persona, default wrappers, libraries & remote host${UI_RST}
+6	${UI_PURPLE}[06]${UI_RST} ${UI_BOLD}SYSTEM DIAGNOSTICS${UI_RST}	${UI_DIM}Audit dependencies, runners, GBE & GPU health${UI_RST}
+7	${UI_PURPLE}[07]${UI_RST} ${UI_BOLD}ACTIVITY LOGS${UI_RST}	${UI_DIM}Inspect runtime events & error history${UI_RST}
+8	${UI_PURPLE}[08]${UI_RST} ${UI_BOLD}STORE HUB & FREEBIES${UI_RST}	${UI_DIM}Epic/GOG login, free games, owned libraries & multi-store search${UI_RST}
 EOF
 )
 
@@ -158,7 +158,7 @@ EOF
             --expect=ctrl-l,ctrl-p,ctrl-a \
             --border-label="  ╢ gamectl :: Master Dashboard Hub ╟  " \
             --border-label-pos=2 \
-            --header=$'Enter: Open │ 1-8: Quick Select │ Esc: Exit\nCtrl-A: Stores/Free │ Ctrl-P: Procs │ Ctrl-L: Logs' \
+            --header=$'Enter: Open │ Type to Filter │ Esc: Exit\nCtrl-A: Store Hub │ Ctrl-P: Running Games │ Ctrl-L: Logs' \
             --prompt="Dashboard > " \
             --preview='"$GAMECTL_PREVIEW_BIN" --preview-dashboard {1} "$GAMECTL_GAME_COUNT"' \
             --preview-window=right:55%:border-rounded:wrap \
@@ -205,11 +205,14 @@ EOF
                 local audit_rc=0
                 doctor_audit 2>&1 | fzf \
                     --ansi \
+                    --disabled \
+                    --no-info \
                     --no-sort \
+                    --pointer=' ' \
+                    --prompt='' \
                     --border-label="  ╢ gamectl :: System Diagnostics Audit ╟  " \
                     --border-label-pos=2 \
-                    --header="Esc / Enter / q: Return to Dashboard" \
-                    --prompt="Audit > " \
+                    --header="Read-Only Audit (Esc / Enter / q: Return to Dashboard)" \
                     --bind="q:abort" \
                     --reverse 2>/dev/null || audit_rc=$?
                 check_fzf_status "$audit_rc" || sub_rc=$?

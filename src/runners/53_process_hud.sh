@@ -30,6 +30,41 @@ preview_process_log() {
     echo "${UI_BOX}╰─────────────────────────────────────────────────────────────────────╯${UI_RST}"
 }
 
+# Spawn background file watcher that pushes trigger(f12) to fzf --listen socket on log/state change
+_hud_spawn_log_watcher() {
+    local sock="$1" log_file="$2" game_pid="$3" info_file="$4" parent_pid="$5"
+    _HUD_WATCHER_PID=""
+    (
+        local tries=0
+        while [ ! -S "$sock" ] && [ "$tries" -lt 40 ]; do
+            kill -0 "$parent_pid" 2>/dev/null || exit 0
+            sleep 0.05
+            tries=$((tries + 1))
+        done
+        [ -S "$sock" ] || exit 0
+
+        local last_sig="" cur_sig="" l_stat="" p_alive="0" p_paused="0"
+        l_stat=$(stat -c '%s:%Y' "$log_file" 2>/dev/null || echo "0:0")
+        kill -0 "$game_pid" 2>/dev/null && p_alive="1"
+        [ -f "${info_file%.info}.paused" ] && p_paused="1"
+        last_sig="${l_stat}|${p_alive}|${p_paused}"
+
+        while [ -S "$sock" ] && kill -0 "$parent_pid" 2>/dev/null; do
+            sleep 0.3
+            [ -S "$sock" ] || break
+            l_stat=$(stat -c '%s:%Y' "$log_file" 2>/dev/null || echo "0:0")
+            p_alive="0"; kill -0 "$game_pid" 2>/dev/null && p_alive="1"
+            p_paused="0"; [ -f "${info_file%.info}.paused" ] && p_paused="1"
+            cur_sig="${l_stat}|${p_alive}|${p_paused}"
+            if [ "$cur_sig" != "$last_sig" ]; then
+                last_sig="$cur_sig"
+                curl -sS --max-time 1 --unix-socket "$sock" -X POST http://localhost/ -d 'trigger(f12)' >/dev/null 2>&1 || break
+            fi
+        done
+    ) </dev/null >/dev/null 2>&1 &
+    _HUD_WATCHER_PID="$!"
+}
+
 # Interactive Live HUD for running game process (Zero-Flicker FZF Modal)
 game_controller_hud() {
     if [ ! -t 0 ] || [ ! -t 1 ]; then
@@ -116,7 +151,23 @@ EOF
         export GAMECTL_HUD_HINT="$log_hint"
 
         local preview_cmd
-        preview_cmd='printf "\033[38;5;60m╭─ PROCESS STATUS ────────────────────────────────────╮\033[0m\n  Target Game : \033[1m%s\033[0m\n  Wrapper PID : \033[1m%s\033[0m (%s)\n  Target PID  : \033[1m%s\033[0m  Sandbox: %s\n  Status      : %b%s\033[0m\n  Log File    : %s\n\033[38;5;60m╰─────────────────────────────────────────────────────╯\033[0m\n" "$GAMECTL_HUD_TITLE" "$GAMECTL_HUD_PID" "$GAMECTL_HUD_RUN_TYPE" "$GAMECTL_HUD_TARGET_PID" "$GAMECTL_HUD_SANDBOX" "$GAMECTL_HUD_COLOR" "$GAMECTL_HUD_BADGE" "$GAMECTL_HUD_LOG"; if [ -n "$GAMECTL_HUD_HINT" ]; then printf "  \033[38;5;214m[HINT]\033[0m %s\n" "$GAMECTL_HUD_HINT"; fi; printf "\033[38;5;60m╭─ RECENT LOG TAIL (Last 15 lines) ──────────────────╮\033[0m\n"; if [ -n "$GAMECTL_HUD_LOG" ] && [ -f "$GAMECTL_HUD_LOG" ]; then tail -n 15 "$GAMECTL_HUD_LOG" 2>/dev/null; else echo "  (No logs recorded)"; fi'
+        preview_cmd='printf "\033[38;5;60m╭─ PROCESS STATUS ────────────────────────────────────╮\033[0m\n  Target Game : \033[1m%s\033[0m\n  Wrapper PID : \033[1m%s\033[0m (%s)\n  Target PID  : \033[1m%s\033[0m  Sandbox: %s\n  Status      : %b%s\033[0m\n  Log File    : %s\n\033[38;5;60m╰─────────────────────────────────────────────────────╯\033[0m\n" "$GAMECTL_HUD_TITLE" "$GAMECTL_HUD_PID" "$GAMECTL_HUD_RUN_TYPE" "$GAMECTL_HUD_TARGET_PID" "$GAMECTL_HUD_SANDBOX" "$GAMECTL_HUD_COLOR" "$GAMECTL_HUD_BADGE" "$GAMECTL_HUD_LOG"; if [ -n "$GAMECTL_HUD_HINT" ]; then printf "  \033[38;5;214m[HINT]\033[0m %s\n" "$GAMECTL_HUD_HINT"; fi; printf "\033[38;5;60m╭─ LIVE LOG TAIL (Auto-refresh • 3: Full Stream) ────╮\033[0m\n"; if [ -n "$GAMECTL_HUD_LOG" ] && [ -f "$GAMECTL_HUD_LOG" ]; then tail -n 25 "$GAMECTL_HUD_LOG" 2>/dev/null; else echo "  (No logs recorded)"; fi'
+
+        local hud_sock="" hud_watcher=""
+        local -a hud_live_args=()
+        if declare -F tui_supports_live_events >/dev/null 2>&1 && tui_supports_live_events; then
+            local hud_ldir; hud_ldir="$(get_runtime_dir)/tui_listeners"
+            mkdir -p -m 700 "$hud_ldir" 2>/dev/null || true
+            hud_sock="$hud_ldir/hud_${BASHPID}.sock"
+            if [ "${#hud_sock}" -le 100 ]; then
+                rm -f "$hud_sock" 2>/dev/null || true
+                hud_live_args=("--listen=$hud_sock" "--bind=f12:refresh-preview")
+                _hud_spawn_log_watcher "$hud_sock" "$log_file" "$game_pid" "$info_file" "${BASHPID:-$$}"
+                hud_watcher="$_HUD_WATCHER_PID"
+            else
+                hud_sock=""
+            fi
+        fi
 
         local hud_sel fzf_rc=0
         hud_sel=$(echo "$hud_palette" | fzf \
@@ -124,11 +175,15 @@ EOF
             --with-nth=1,2 \
             --border-label="  ╢ gamectl :: Process Controller :: $title ╟  " \
             --border-label-pos=2 \
-            --header="Enter: Execute │ Esc: Return to Library" \
+            --header="Enter: Execute │ r: Refresh Log │ Esc: Return to Library" \
             --prompt="HUD > " \
+            --bind="r:refresh-preview" \
             --preview="$preview_cmd" \
-            --preview-window=down:55%:border-rounded:wrap \
+            --preview-window=down:68%:border-rounded:wrap \
+            "${hud_live_args[@]}" \
             --reverse 2>/dev/null) || fzf_rc=$?
+        [ -n "$hud_watcher" ] && { kill "$hud_watcher" 2>/dev/null || true; wait "$hud_watcher" 2>/dev/null || true; }
+        [ -n "$hud_sock" ] && rm -f "$hud_sock" 2>/dev/null || true
 
         if [ "$fzf_rc" -eq 130 ]; then
             return 0
@@ -153,17 +208,37 @@ EOF
                 if [ -s "$log_file" ]; then
                     export GAMECTL_LOG_FILE="$log_file"
                     export GAMECTL_PREVIEW_BIN="$SELF_BIN"
+                    local log_sock="" log_watcher=""
+                    local -a log_live_args=()
+                    if declare -F tui_supports_live_events >/dev/null 2>&1 && tui_supports_live_events; then
+                        local log_ldir; log_ldir="$(get_runtime_dir)/tui_listeners"
+                        mkdir -p -m 700 "$log_ldir" 2>/dev/null || true
+                        log_sock="$log_ldir/hlog_${BASHPID}.sock"
+                        if [ "${#log_sock}" -le 100 ]; then
+                            rm -f "$log_sock" 2>/dev/null || true
+                            log_live_args=("--listen=$log_sock" '--bind=f12:reload(awk '\''{printf "%d\t%s\n", NR, $0}'\'' "$GAMECTL_LOG_FILE" 2>/dev/null | (command -v tac >/dev/null 2>&1 && tac || sed -e "1!G;h;\$!d"))')
+                            _hud_spawn_log_watcher "$log_sock" "$log_file" "$game_pid" "$info_file" "${BASHPID:-$$}"
+                            log_watcher="$_HUD_WATCHER_PID"
+                        else
+                            log_sock=""
+                        fi
+                    fi
                     local log_fzf_rc=0
                     awk '{printf "%d\t%s\n", NR, $0}' "$log_file" 2>/dev/null | (command -v tac >/dev/null 2>&1 && tac || sed -e '1!G;h;$!d') | fzf \
                         --delimiter=$'\t' \
                         --with-nth=1,2 \
                         --border-label="  ╢ Logs :: $title (PID: $game_pid) ╟  " \
                         --border-label-pos=2 \
-                        --header="PROCESS LOGS (Esc / Enter: Return)" \
+                        --header="PROCESS LOGS (Auto-refresh │ f: less +F │ r: Reload │ Esc / Enter: Return)" \
                         --prompt="Log > " \
+                        --bind='r:reload(awk '\''{printf "%d\t%s\n", NR, $0}'\'' "$GAMECTL_LOG_FILE" 2>/dev/null | (command -v tac >/dev/null 2>&1 && tac || sed -e "1!G;h;\$!d"))' \
+                        --bind='f:execute(if command -v less >/dev/null 2>&1; then less -R +F "$GAMECTL_LOG_FILE"; else tail -n 50 -f "$GAMECTL_LOG_FILE"; fi)' \
                         --preview='"$GAMECTL_PREVIEW_BIN" --preview-process-log "$GAMECTL_LOG_FILE" {1}' \
                         --preview-window=down:35%:border-rounded:wrap \
+                        "${log_live_args[@]}" \
                         --reverse 2>/dev/null || log_fzf_rc=$?
+                    [ -n "$log_watcher" ] && { kill "$log_watcher" 2>/dev/null || true; wait "$log_watcher" 2>/dev/null || true; }
+                    [ -n "$log_sock" ] && rm -f "$log_sock" 2>/dev/null || true
 
                     if [ "$log_fzf_rc" -ne 0 ] && [ "$log_fzf_rc" -ne 1 ] && [ "$log_fzf_rc" -ne 130 ]; then
                         echo "[ERROR] Process log viewer failed (fzf exit code $log_fzf_rc)." >&2

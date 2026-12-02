@@ -539,16 +539,14 @@ cli_launch() {
         fi
     fi
 
-    local l_bin=""
-    local l_title=""
+    local l_bin="" l_title="" skip_hud=false
     local l_flags=()
 
     while [ $# -gt 0 ]; do
         case "$1" in
-            --hud|--mangohud|--no-hud|--no-mangohud|--gamemode|--no-gamemode|--gamescope|--no-gamescope|--fsr|--no-fsr|--glthread|--no-glthread|--scope|--systemd-scope|--no-scope|--no-systemd-scope|--prime|--no-prime|--sandbox|--no-sandbox)
-                l_flags+=("$1")
-                shift
-                ;;
+            --no-hud) skip_hud=true; shift ;;
+            --hud|--mangohud|--no-mangohud|--gamemode|--no-gamemode|--gamescope|--no-gamescope|--fsr|--no-fsr|--glthread|--no-glthread|--scope|--systemd-scope|--no-scope|--no-systemd-scope|--prime|--no-prime|--sandbox|--no-sandbox)
+                l_flags+=("$1"); shift ;;
             *)
                 if [ -z "$l_bin" ]; then
                     l_bin="$1"
@@ -570,7 +568,7 @@ cli_launch() {
     if [ -n "$l_bin" ]; then
         local l_rc=0
         launch_game "$l_dir" "$l_bin" "$l_title" "${l_flags[@]}" || l_rc=$?
-        if [ "$l_rc" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "${GAMECTL_IN_ALT_SCREEN:-0}" -eq 0 ]; then
+        if [ "$l_rc" -eq 0 ] && [ "$skip_hud" = false ] && [ -t 0 ] && [ -t 1 ] && [ "${GAMECTL_IN_ALT_SCREEN:-0}" -eq 0 ] && [ "${GAMECTL_ENGINE_ISOLATED:-0}" -eq 0 ]; then
             local gpid="${GAMECTL_LAST_LAUNCH_PID:-}"
             local inf="${GAMECTL_LAST_INFO_FILE:-}"
             local lfile="${GAMECTL_LAST_LOG_FILE:-}"

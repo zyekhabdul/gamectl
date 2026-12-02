@@ -7,7 +7,10 @@ print_cli_help() {
 gamectl - Sovereign TUI Game Manager & Launcher (Zero-Bloat)
 
 Usage:
-  gamectl [menu]      Open Master Dashboard Hub TUI (alias: dashboard)
+  gamectl [menu]      Open Master TUI (Ratatui gamectl-tui if built, else fzf fallback)
+  gamectl --legacy-tui
+                      Force legacy fzf Master Dashboard Hub TUI
+  gamectl store-hub   Open Multi-Store Hub TUI (Epic/GOG/Freebies/Auth)
   gamectl library     Open Game Library TUI directly (alias: list-ui)
   gamectl config [set <k> <v>|get <k>|list]
                       Open global configuration menu or read/write settings (~/.config/gamectl/config)

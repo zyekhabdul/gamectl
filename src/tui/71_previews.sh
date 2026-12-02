@@ -219,22 +219,12 @@ preview_game() {
     echo
     echo "${UI_BOX}╭─ KEYBOARD SHORTCUTS ─────────────────────────────────╮${UI_RST}"
     if [ "$is_running" = true ]; then
-        echo "  ${UI_PILL_ENTER} ${UI_BOLD}Manage Running Game${UI_RST} ${UI_PILL_CTRLI} ${UI_BOLD}Inject GBE Fork${UI_RST}"
+        echo "  ${UI_PILL_ENTER} ${UI_BOLD}Manage Running Game${UI_RST}  ${UI_CYAN}[CTRL-A]${UI_RST} ${UI_BOLD}All Actions${UI_RST}"
     else
-        echo "  ${UI_PILL_ENTER} ${UI_BOLD}Launch Game${UI_RST}       ${UI_PILL_CTRLI} ${UI_BOLD}Inject GBE Fork${UI_RST}"
+        echo "  ${UI_PILL_ENTER} ${UI_BOLD}Launch Game${UI_RST}          ${UI_CYAN}[CTRL-A]${UI_RST} ${UI_BOLD}All Actions${UI_RST}"
     fi
-    echo "  ${UI_PILL_CTRLO} ${UI_BOLD}Setup Wrappers${UI_RST}    ${UI_PILL_CTRLP} ${UI_BOLD}Configure LAN Persona${UI_RST}"
-    local rhost
-    rhost=$(get_remote_host)
-    if [ -n "$rhost" ]; then
-        echo "  ${UI_PILL_CTRLS} ${UI_BOLD}Remote Sync ($rhost)${UI_RST}   ${UI_PILL_CTRLB} ${UI_BOLD}Manual Save Snapshot${UI_RST}"
-    else
-        echo "  ${UI_PILL_CTRLS} ${UI_BOLD}Remote Sync (Setup)${UI_RST}   ${UI_PILL_CTRLB} ${UI_BOLD}Manual Save Snapshot${UI_RST}"
-    fi
-    echo "  ${UI_PILL_CTRLR} ${UI_BOLD}Restore Snapshot${UI_RST}   ${UI_PILL_CTRLX} ${UI_BOLD}Community Fixes${UI_RST}"
-    echo "  ${UI_PILL_ESC}   ${UI_BOLD}Back to Master Dashboard Hub${UI_RST}"
+    echo "  ${UI_DIM}Quick: Ctrl-I GBE │ Ctrl-O Wrappers │ Ctrl-B/R Snapshots │ Ctrl-X Community Fixes │ Esc Back${UI_RST}"
     echo "${UI_BOX}╰───────────────────────────────────────────────────────╯${UI_RST}"
-    echo "========================================================"
 }
 
 # Preview pane generator for Store Catalog Search & ProtonDB compatibility

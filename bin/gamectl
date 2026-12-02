@@ -67,7 +67,10 @@ print_cli_help() {
 gamectl - Sovereign TUI Game Manager & Launcher (Zero-Bloat)
 
 Usage:
-  gamectl [menu]      Open Master Dashboard Hub TUI (alias: dashboard)
+  gamectl [menu]      Open Master TUI (Ratatui gamectl-tui if built, else fzf fallback)
+  gamectl --legacy-tui
+                      Force legacy fzf Master Dashboard Hub TUI
+  gamectl store-hub   Open Multi-Store Hub TUI (Epic/GOG/Freebies/Auth)
   gamectl library     Open Game Library TUI directly (alias: list-ui)
   gamectl config [set <k> <v>|get <k>|list]
                       Open global configuration menu or read/write settings (~/.config/gamectl/config)
@@ -13620,20 +13623,26 @@ EOF
         selection=$(echo "$entries" | fzf \
             --delimiter=$'\t' \
             --with-nth=2,3 \
+            --expect=ctrl-s \
             --border-label="  ╢ gamectl :: Wrappers : $title ╟  " \
             --border-label-pos=2 \
-            --header="Enter: Toggle/Select │ Esc: Save & Return" \
+            --header="Enter: Toggle/Select │ Ctrl-S: Save & Return │ Esc: Cancel" \
             --prompt="Wrappers > " \
             --reverse 2>/dev/null) || fzf_rc=$?
 
         check_fzf_status "$fzf_rc" || return $?
-        local opt
+        local opt="" trigger_key=""
         if [ "$fzf_rc" -eq 130 ]; then
-            opt="9"
+            opt="0"
         elif [ -z "$selection" ]; then
             continue
         else
-            opt=$(echo "$selection" | cut -f1 | tr -d '[:space:]')
+            trigger_key=$(echo "$selection" | head -n 1)
+            if [ "$trigger_key" = "ctrl-s" ]; then
+                opt="9"
+            else
+                opt=$(echo "$selection" | sed -n '2p' | cut -f1 | tr -d '[:space:]')
+            fi
         fi
 
         case "$opt" in
@@ -14464,16 +14473,14 @@ cli_launch() {
         fi
     fi
 
-    local l_bin=""
-    local l_title=""
+    local l_bin="" l_title="" skip_hud=false
     local l_flags=()
 
     while [ $# -gt 0 ]; do
         case "$1" in
-            --hud|--mangohud|--no-hud|--no-mangohud|--gamemode|--no-gamemode|--gamescope|--no-gamescope|--fsr|--no-fsr|--glthread|--no-glthread|--scope|--systemd-scope|--no-scope|--no-systemd-scope|--prime|--no-prime|--sandbox|--no-sandbox)
-                l_flags+=("$1")
-                shift
-                ;;
+            --no-hud) skip_hud=true; shift ;;
+            --hud|--mangohud|--no-mangohud|--gamemode|--no-gamemode|--gamescope|--no-gamescope|--fsr|--no-fsr|--glthread|--no-glthread|--scope|--systemd-scope|--no-scope|--no-systemd-scope|--prime|--no-prime|--sandbox|--no-sandbox)
+                l_flags+=("$1"); shift ;;
             *)
                 if [ -z "$l_bin" ]; then
                     l_bin="$1"
@@ -14495,7 +14502,7 @@ cli_launch() {
     if [ -n "$l_bin" ]; then
         local l_rc=0
         launch_game "$l_dir" "$l_bin" "$l_title" "${l_flags[@]}" || l_rc=$?
-        if [ "$l_rc" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "${GAMECTL_IN_ALT_SCREEN:-0}" -eq 0 ]; then
+        if [ "$l_rc" -eq 0 ] && [ "$skip_hud" = false ] && [ -t 0 ] && [ -t 1 ] && [ "${GAMECTL_IN_ALT_SCREEN:-0}" -eq 0 ] && [ "${GAMECTL_ENGINE_ISOLATED:-0}" -eq 0 ]; then
             local gpid="${GAMECTL_LAST_LAUNCH_PID:-}"
             local inf="${GAMECTL_LAST_INFO_FILE:-}"
             local lfile="${GAMECTL_LAST_LOG_FILE:-}"
@@ -16444,12 +16451,82 @@ attach_external_tool() {
     esac
 }
 
+stop_game_process() {
+    local force_kill=false _LIVE_SEL="" _LIVE_DRY=false rc=0
+    local -a pass=()
+    for arg in "$@"; do
+        case "$arg" in
+            --force|-f|--kill) force_kill=true ;;
+            *) pass+=("$arg") ;;
+        esac
+    done
+    _live_parse_sel_flags "Usage: gamectl live <stop|kill> <pid|game_dir|title> [--dry-run]" "${pass[@]}" || rc=$?
+    [ "$rc" -eq 2 ] && return 0; [ "$rc" -ne 0 ] && return "$rc"
+
+    local row sep=$'\x1f' r_pid r_title r_dir r_bin r_log r_inf r_scope r_sb target_pid
+    row=$(resolve_active_game_selector "$_LIVE_SEL") || return 1
+    IFS="$sep" read -r r_pid r_title r_dir r_bin r_log r_inf r_scope r_sb <<< "$row"
+    target_pid=$(resolve_game_target_pid "$r_pid" "$r_scope" "$r_bin")
+
+    if [ "$_LIVE_DRY" = true ]; then
+        echo "[INFO] [DRY-RUN] Would $([ "$force_kill" = true ] && echo "force-kill (SIGKILL)" || echo "stop (SIGTERM)") '$r_title' (PID: $r_pid)."
+        return 0
+    fi
+
+    _live_resume_raw "$r_pid" "$r_scope" "$target_pid"
+    if [ "$force_kill" = true ]; then
+        log_msg "WARN" "LIVE" "Force-killing '$r_title' (PID $r_pid)..."
+        if [ -n "$r_scope" ] && command -v systemctl >/dev/null 2>&1; then
+            systemctl --user kill -s SIGKILL "${r_scope}.scope" 2>/dev/null || true
+            systemctl --user stop --no-block "${r_scope}.scope" 2>/dev/null || true
+        fi
+        kill -9 "$r_pid" 2>/dev/null || true
+        if [ -d "$r_dir/pfx" ]; then
+            local ws_bin
+            ws_bin="$(get_wineserver_bin "$(find_runner "$r_dir" 2>/dev/null || true)" 2>/dev/null || true)"
+            [ -n "$ws_bin" ] && WINEPREFIX="$r_dir/pfx" "$ws_bin" -k 2>/dev/null || true
+        fi
+        rm -f "$r_inf" "${r_inf%.info}.paused" 2>/dev/null || true
+        declare -F record_game_exit_event >/dev/null 2>&1 && record_game_exit_event "$r_pid" "$r_title" "$r_dir" "$r_log"
+        notify_tui_listeners
+        echo "[VERIFIED] Force-killed '$r_title' (PID $r_pid)."
+        return 0
+    fi
+
+    log_msg "INFO" "LIVE" "Stopping '$r_title' (PID $r_pid)..."
+    if [ -n "$r_scope" ] && command -v systemctl >/dev/null 2>&1; then
+        systemctl --user stop --no-block "${r_scope}.scope" 2>/dev/null || true
+    fi
+    kill "$r_pid" 2>/dev/null || true
+    local wait_cnt=0
+    while is_pid_running "$r_pid" && [ "$wait_cnt" -lt 6 ]; do
+        sleep 0.2
+        wait_cnt=$((wait_cnt + 1))
+    done
+    if [ -d "$r_dir/pfx" ]; then
+        local ws_bin
+        ws_bin="$(get_wineserver_bin "$(find_runner "$r_dir" 2>/dev/null || true)" 2>/dev/null || true)"
+        [ -n "$ws_bin" ] && WINEPREFIX="$r_dir/pfx" "$ws_bin" -w 2>/dev/null || true
+    fi
+    if ! is_pid_running "$r_pid"; then
+        rm -f "$r_inf" "${r_inf%.info}.paused" 2>/dev/null || true
+        declare -F record_game_exit_event >/dev/null 2>&1 && record_game_exit_event "$r_pid" "$r_title" "$r_dir" "$r_log"
+        notify_tui_listeners
+        echo "[VERIFIED] Stopped '$r_title' (PID $r_pid)."
+        return 0
+    fi
+    echo "[WARN] Process PID $r_pid still alive after SIGTERM; use 'kill' for SIGKILL." >&2
+    return 1
+}
+
 live_cli() {
     local sub="${1:-status}"; shift || true
     case "$sub" in
         pause) pause_game_process "$@" ;;
         resume) resume_game_process "$@" ;;
         toggle-pause|toggle) toggle_game_pause "$@" ;;
+        stop) stop_game_process "$@" ;;
+        kill) stop_game_process --force "$@" ;;
         attach) attach_external_tool "$@" ;;
         status)
             local sep=$'\x1f' r_pid r_title r_dir r_bin r_log r_inf r_scope target_pid state sb count=0
@@ -16462,7 +16539,7 @@ live_cli() {
             done < <(list_active_games)
             [ "$count" -eq 0 ] && echo "No active games running."
             return 0 ;;
-        help|--help|-h) echo "Usage: gamectl live <pause|resume|toggle-pause|status|attach> [args...]"; return 0 ;;
+        help|--help|-h) echo "Usage: gamectl live <pause|resume|toggle-pause|stop|kill|status|attach> [args...]"; return 0 ;;
         *) echo "[ERROR] Unknown live subcommand: $sub" >&2; return 1 ;;
     esac
 }
@@ -16498,6 +16575,41 @@ preview_process_log() {
         [ "$cur" -gt "$end_line" ] && break
     done < "$lfile"
     echo "${UI_BOX}╰─────────────────────────────────────────────────────────────────────╯${UI_RST}"
+}
+
+# Spawn background file watcher that pushes trigger(f12) to fzf --listen socket on log/state change
+_hud_spawn_log_watcher() {
+    local sock="$1" log_file="$2" game_pid="$3" info_file="$4" parent_pid="$5"
+    _HUD_WATCHER_PID=""
+    (
+        local tries=0
+        while [ ! -S "$sock" ] && [ "$tries" -lt 40 ]; do
+            kill -0 "$parent_pid" 2>/dev/null || exit 0
+            sleep 0.05
+            tries=$((tries + 1))
+        done
+        [ -S "$sock" ] || exit 0
+
+        local last_sig="" cur_sig="" l_stat="" p_alive="0" p_paused="0"
+        l_stat=$(stat -c '%s:%Y' "$log_file" 2>/dev/null || echo "0:0")
+        kill -0 "$game_pid" 2>/dev/null && p_alive="1"
+        [ -f "${info_file%.info}.paused" ] && p_paused="1"
+        last_sig="${l_stat}|${p_alive}|${p_paused}"
+
+        while [ -S "$sock" ] && kill -0 "$parent_pid" 2>/dev/null; do
+            sleep 0.3
+            [ -S "$sock" ] || break
+            l_stat=$(stat -c '%s:%Y' "$log_file" 2>/dev/null || echo "0:0")
+            p_alive="0"; kill -0 "$game_pid" 2>/dev/null && p_alive="1"
+            p_paused="0"; [ -f "${info_file%.info}.paused" ] && p_paused="1"
+            cur_sig="${l_stat}|${p_alive}|${p_paused}"
+            if [ "$cur_sig" != "$last_sig" ]; then
+                last_sig="$cur_sig"
+                curl -sS --max-time 1 --unix-socket "$sock" -X POST http://localhost/ -d 'trigger(f12)' >/dev/null 2>&1 || break
+            fi
+        done
+    ) </dev/null >/dev/null 2>&1 &
+    _HUD_WATCHER_PID="$!"
 }
 
 # Interactive Live HUD for running game process (Zero-Flicker FZF Modal)
@@ -16586,7 +16698,23 @@ EOF
         export GAMECTL_HUD_HINT="$log_hint"
 
         local preview_cmd
-        preview_cmd='printf "\033[38;5;60m╭─ PROCESS STATUS ────────────────────────────────────╮\033[0m\n  Target Game : \033[1m%s\033[0m\n  Wrapper PID : \033[1m%s\033[0m (%s)\n  Target PID  : \033[1m%s\033[0m  Sandbox: %s\n  Status      : %b%s\033[0m\n  Log File    : %s\n\033[38;5;60m╰─────────────────────────────────────────────────────╯\033[0m\n" "$GAMECTL_HUD_TITLE" "$GAMECTL_HUD_PID" "$GAMECTL_HUD_RUN_TYPE" "$GAMECTL_HUD_TARGET_PID" "$GAMECTL_HUD_SANDBOX" "$GAMECTL_HUD_COLOR" "$GAMECTL_HUD_BADGE" "$GAMECTL_HUD_LOG"; if [ -n "$GAMECTL_HUD_HINT" ]; then printf "  \033[38;5;214m[HINT]\033[0m %s\n" "$GAMECTL_HUD_HINT"; fi; printf "\033[38;5;60m╭─ RECENT LOG TAIL (Last 15 lines) ──────────────────╮\033[0m\n"; if [ -n "$GAMECTL_HUD_LOG" ] && [ -f "$GAMECTL_HUD_LOG" ]; then tail -n 15 "$GAMECTL_HUD_LOG" 2>/dev/null; else echo "  (No logs recorded)"; fi'
+        preview_cmd='printf "\033[38;5;60m╭─ PROCESS STATUS ────────────────────────────────────╮\033[0m\n  Target Game : \033[1m%s\033[0m\n  Wrapper PID : \033[1m%s\033[0m (%s)\n  Target PID  : \033[1m%s\033[0m  Sandbox: %s\n  Status      : %b%s\033[0m\n  Log File    : %s\n\033[38;5;60m╰─────────────────────────────────────────────────────╯\033[0m\n" "$GAMECTL_HUD_TITLE" "$GAMECTL_HUD_PID" "$GAMECTL_HUD_RUN_TYPE" "$GAMECTL_HUD_TARGET_PID" "$GAMECTL_HUD_SANDBOX" "$GAMECTL_HUD_COLOR" "$GAMECTL_HUD_BADGE" "$GAMECTL_HUD_LOG"; if [ -n "$GAMECTL_HUD_HINT" ]; then printf "  \033[38;5;214m[HINT]\033[0m %s\n" "$GAMECTL_HUD_HINT"; fi; printf "\033[38;5;60m╭─ LIVE LOG TAIL (Auto-refresh • 3: Full Stream) ────╮\033[0m\n"; if [ -n "$GAMECTL_HUD_LOG" ] && [ -f "$GAMECTL_HUD_LOG" ]; then tail -n 25 "$GAMECTL_HUD_LOG" 2>/dev/null; else echo "  (No logs recorded)"; fi'
+
+        local hud_sock="" hud_watcher=""
+        local -a hud_live_args=()
+        if declare -F tui_supports_live_events >/dev/null 2>&1 && tui_supports_live_events; then
+            local hud_ldir; hud_ldir="$(get_runtime_dir)/tui_listeners"
+            mkdir -p -m 700 "$hud_ldir" 2>/dev/null || true
+            hud_sock="$hud_ldir/hud_${BASHPID}.sock"
+            if [ "${#hud_sock}" -le 100 ]; then
+                rm -f "$hud_sock" 2>/dev/null || true
+                hud_live_args=("--listen=$hud_sock" "--bind=f12:refresh-preview")
+                _hud_spawn_log_watcher "$hud_sock" "$log_file" "$game_pid" "$info_file" "${BASHPID:-$$}"
+                hud_watcher="$_HUD_WATCHER_PID"
+            else
+                hud_sock=""
+            fi
+        fi
 
         local hud_sel fzf_rc=0
         hud_sel=$(echo "$hud_palette" | fzf \
@@ -16594,11 +16722,15 @@ EOF
             --with-nth=1,2 \
             --border-label="  ╢ gamectl :: Process Controller :: $title ╟  " \
             --border-label-pos=2 \
-            --header="Enter: Execute │ Esc: Return to Library" \
+            --header="Enter: Execute │ r: Refresh Log │ Esc: Return to Library" \
             --prompt="HUD > " \
+            --bind="r:refresh-preview" \
             --preview="$preview_cmd" \
-            --preview-window=down:55%:border-rounded:wrap \
+            --preview-window=down:68%:border-rounded:wrap \
+            "${hud_live_args[@]}" \
             --reverse 2>/dev/null) || fzf_rc=$?
+        [ -n "$hud_watcher" ] && { kill "$hud_watcher" 2>/dev/null || true; wait "$hud_watcher" 2>/dev/null || true; }
+        [ -n "$hud_sock" ] && rm -f "$hud_sock" 2>/dev/null || true
 
         if [ "$fzf_rc" -eq 130 ]; then
             return 0
@@ -16623,17 +16755,37 @@ EOF
                 if [ -s "$log_file" ]; then
                     export GAMECTL_LOG_FILE="$log_file"
                     export GAMECTL_PREVIEW_BIN="$SELF_BIN"
+                    local log_sock="" log_watcher=""
+                    local -a log_live_args=()
+                    if declare -F tui_supports_live_events >/dev/null 2>&1 && tui_supports_live_events; then
+                        local log_ldir; log_ldir="$(get_runtime_dir)/tui_listeners"
+                        mkdir -p -m 700 "$log_ldir" 2>/dev/null || true
+                        log_sock="$log_ldir/hlog_${BASHPID}.sock"
+                        if [ "${#log_sock}" -le 100 ]; then
+                            rm -f "$log_sock" 2>/dev/null || true
+                            log_live_args=("--listen=$log_sock" '--bind=f12:reload(awk '\''{printf "%d\t%s\n", NR, $0}'\'' "$GAMECTL_LOG_FILE" 2>/dev/null | (command -v tac >/dev/null 2>&1 && tac || sed -e "1!G;h;\$!d"))')
+                            _hud_spawn_log_watcher "$log_sock" "$log_file" "$game_pid" "$info_file" "${BASHPID:-$$}"
+                            log_watcher="$_HUD_WATCHER_PID"
+                        else
+                            log_sock=""
+                        fi
+                    fi
                     local log_fzf_rc=0
                     awk '{printf "%d\t%s\n", NR, $0}' "$log_file" 2>/dev/null | (command -v tac >/dev/null 2>&1 && tac || sed -e '1!G;h;$!d') | fzf \
                         --delimiter=$'\t' \
                         --with-nth=1,2 \
                         --border-label="  ╢ Logs :: $title (PID: $game_pid) ╟  " \
                         --border-label-pos=2 \
-                        --header="PROCESS LOGS (Esc / Enter: Return)" \
+                        --header="PROCESS LOGS (Auto-refresh │ f: less +F │ r: Reload │ Esc / Enter: Return)" \
                         --prompt="Log > " \
+                        --bind='r:reload(awk '\''{printf "%d\t%s\n", NR, $0}'\'' "$GAMECTL_LOG_FILE" 2>/dev/null | (command -v tac >/dev/null 2>&1 && tac || sed -e "1!G;h;\$!d"))' \
+                        --bind='f:execute(if command -v less >/dev/null 2>&1; then less -R +F "$GAMECTL_LOG_FILE"; else tail -n 50 -f "$GAMECTL_LOG_FILE"; fi)' \
                         --preview='"$GAMECTL_PREVIEW_BIN" --preview-process-log "$GAMECTL_LOG_FILE" {1}' \
                         --preview-window=down:35%:border-rounded:wrap \
+                        "${log_live_args[@]}" \
                         --reverse 2>/dev/null || log_fzf_rc=$?
+                    [ -n "$log_watcher" ] && { kill "$log_watcher" 2>/dev/null || true; wait "$log_watcher" 2>/dev/null || true; }
+                    [ -n "$log_sock" ] && rm -f "$log_sock" 2>/dev/null || true
 
                     if [ "$log_fzf_rc" -ne 0 ] && [ "$log_fzf_rc" -ne 1 ] && [ "$log_fzf_rc" -ne 130 ]; then
                         echo "[ERROR] Process log viewer failed (fzf exit code $log_fzf_rc)." >&2
@@ -17329,14 +17481,14 @@ dashboard_menu() {
 
         local menu_entries
         menu_entries=$(cat <<EOF
-1	${UI_PURPLE}[01]${UI_RST} ${UI_BOLD}GAME LIBRARY${UI_RST}	${UI_DIM}Browse, inject and launch installed games${UI_RST}
-2	${UI_PURPLE}[02]${UI_RST} ${UI_BOLD}STORE CATALOG SEARCH${UI_RST}	${UI_DIM}Search Steam & Multi-Store (GOG/Epic/Amazon) + ProtonDB${UI_RST}
-3	${UI_PURPLE}[03]${UI_RST} ${UI_BOLD}DOWNLOAD MONITOR${UI_RST}	${UI_DIM}Track Standalone CDN & Steam download telemetry${UI_RST}
-4	${UI_PURPLE}[04]${UI_RST} ${UI_BOLD}STEAM ACF ADOPTION & ASSET MANAGER${UI_RST}	${UI_DIM}Adopt physical files, shaders & bridge downloads${UI_RST}
-5	${UI_PURPLE}[05]${UI_RST} ${UI_BOLD}GLOBAL SETTINGS${UI_RST}	${UI_DIM}Configure LAN persona, default wrappers & remote host${UI_RST}
-6	${UI_PURPLE}[06]${UI_RST} ${UI_BOLD}SYSTEM DIAGNOSTICS${UI_RST}	${UI_DIM}Audit 7-layer dependencies, runners & GPU health${UI_RST}
-7	${UI_PURPLE}[07]${UI_RST} ${UI_BOLD}ACTIVITY LOGS${UI_RST}	${UI_DIM}Inspect operational events, runner traces & error history${UI_RST}
-8	${UI_PURPLE}[08]${UI_RST} ${UI_BOLD}STORES, AUTH & FREEBIES${UI_RST}	${UI_DIM}Epic/GOG login, free games radar, owned libraries & import${UI_RST}
+1	${UI_PURPLE}[01]${UI_RST} ${UI_BOLD}GAME LIBRARY${UI_RST}	${UI_DIM}Launch, configure & manage installed games${UI_RST}
+2	${UI_PURPLE}[02]${UI_RST} ${UI_BOLD}STEAM SEARCH & INSTALL${UI_RST}	${UI_DIM}Search Steam catalog + ProtonDB & download standalone${UI_RST}
+3	${UI_PURPLE}[03]${UI_RST} ${UI_BOLD}DOWNLOAD MONITOR${UI_RST}	${UI_DIM}Track active & staged game downloads${UI_RST}
+4	${UI_PURPLE}[04]${UI_RST} ${UI_BOLD}STEAM BRIDGE & ASSETS${UI_RST}	${UI_DIM}Optional Steam ACF adoption & shader tools${UI_RST}
+5	${UI_PURPLE}[05]${UI_RST} ${UI_BOLD}GLOBAL SETTINGS${UI_RST}	${UI_DIM}LAN persona, default wrappers, libraries & remote host${UI_RST}
+6	${UI_PURPLE}[06]${UI_RST} ${UI_BOLD}SYSTEM DIAGNOSTICS${UI_RST}	${UI_DIM}Audit dependencies, runners, GBE & GPU health${UI_RST}
+7	${UI_PURPLE}[07]${UI_RST} ${UI_BOLD}ACTIVITY LOGS${UI_RST}	${UI_DIM}Inspect runtime events & error history${UI_RST}
+8	${UI_PURPLE}[08]${UI_RST} ${UI_BOLD}STORE HUB & FREEBIES${UI_RST}	${UI_DIM}Epic/GOG login, free games, owned libraries & multi-store search${UI_RST}
 EOF
 )
 
@@ -17361,7 +17513,7 @@ EOF
             --expect=ctrl-l,ctrl-p,ctrl-a \
             --border-label="  ╢ gamectl :: Master Dashboard Hub ╟  " \
             --border-label-pos=2 \
-            --header=$'Enter: Open │ 1-8: Quick Select │ Esc: Exit\nCtrl-A: Stores/Free │ Ctrl-P: Procs │ Ctrl-L: Logs' \
+            --header=$'Enter: Open │ Type to Filter │ Esc: Exit\nCtrl-A: Store Hub │ Ctrl-P: Running Games │ Ctrl-L: Logs' \
             --prompt="Dashboard > " \
             --preview='"$GAMECTL_PREVIEW_BIN" --preview-dashboard {1} "$GAMECTL_GAME_COUNT"' \
             --preview-window=right:55%:border-rounded:wrap \
@@ -17408,11 +17560,14 @@ EOF
                 local audit_rc=0
                 doctor_audit 2>&1 | fzf \
                     --ansi \
+                    --disabled \
+                    --no-info \
                     --no-sort \
+                    --pointer=' ' \
+                    --prompt='' \
                     --border-label="  ╢ gamectl :: System Diagnostics Audit ╟  " \
                     --border-label-pos=2 \
-                    --header="Esc / Enter / q: Return to Dashboard" \
-                    --prompt="Audit > " \
+                    --header="Read-Only Audit (Esc / Enter / q: Return to Dashboard)" \
                     --bind="q:abort" \
                     --reverse 2>/dev/null || audit_rc=$?
                 check_fzf_status "$audit_rc" || sub_rc=$?
@@ -18011,22 +18166,12 @@ preview_game() {
     echo
     echo "${UI_BOX}╭─ KEYBOARD SHORTCUTS ─────────────────────────────────╮${UI_RST}"
     if [ "$is_running" = true ]; then
-        echo "  ${UI_PILL_ENTER} ${UI_BOLD}Manage Running Game${UI_RST} ${UI_PILL_CTRLI} ${UI_BOLD}Inject GBE Fork${UI_RST}"
+        echo "  ${UI_PILL_ENTER} ${UI_BOLD}Manage Running Game${UI_RST}  ${UI_CYAN}[CTRL-A]${UI_RST} ${UI_BOLD}All Actions${UI_RST}"
     else
-        echo "  ${UI_PILL_ENTER} ${UI_BOLD}Launch Game${UI_RST}       ${UI_PILL_CTRLI} ${UI_BOLD}Inject GBE Fork${UI_RST}"
+        echo "  ${UI_PILL_ENTER} ${UI_BOLD}Launch Game${UI_RST}          ${UI_CYAN}[CTRL-A]${UI_RST} ${UI_BOLD}All Actions${UI_RST}"
     fi
-    echo "  ${UI_PILL_CTRLO} ${UI_BOLD}Setup Wrappers${UI_RST}    ${UI_PILL_CTRLP} ${UI_BOLD}Configure LAN Persona${UI_RST}"
-    local rhost
-    rhost=$(get_remote_host)
-    if [ -n "$rhost" ]; then
-        echo "  ${UI_PILL_CTRLS} ${UI_BOLD}Remote Sync ($rhost)${UI_RST}   ${UI_PILL_CTRLB} ${UI_BOLD}Manual Save Snapshot${UI_RST}"
-    else
-        echo "  ${UI_PILL_CTRLS} ${UI_BOLD}Remote Sync (Setup)${UI_RST}   ${UI_PILL_CTRLB} ${UI_BOLD}Manual Save Snapshot${UI_RST}"
-    fi
-    echo "  ${UI_PILL_CTRLR} ${UI_BOLD}Restore Snapshot${UI_RST}   ${UI_PILL_CTRLX} ${UI_BOLD}Community Fixes${UI_RST}"
-    echo "  ${UI_PILL_ESC}   ${UI_BOLD}Back to Master Dashboard Hub${UI_RST}"
+    echo "  ${UI_DIM}Quick: Ctrl-I GBE │ Ctrl-O Wrappers │ Ctrl-B/R Snapshots │ Ctrl-X Community Fixes │ Esc Back${UI_RST}"
     echo "${UI_BOX}╰───────────────────────────────────────────────────────╯${UI_RST}"
-    echo "========================================================"
 }
 
 # Preview pane generator for Store Catalog Search & ProtonDB compatibility
@@ -19407,7 +19552,9 @@ preview_dashboard() {
     echo "  ${UI_CYAN}Win Runner  ${UI_RST}: $runner_str"
     echo "  ${UI_CYAN}GBE Fork    ${UI_RST}: $gbe_status ${UI_DIM}(Linux x64: $([ -n "$gbe_l64" ] && echo "OK" || echo "MISSING") | Win x64: $([ -n "$gbe_w64" ] && echo "OK" || echo "MISSING"))${UI_RST}"
     echo "  ${UI_CYAN}Tooling     ${UI_RST}: GameMode $w_gm • MangoHud $w_hud • Gamescope $w_scope"
-    echo "  ${UI_CYAN}Bridge (Opt)${UI_RST}: SLSsteam $sls_status • Steam Client $steam_status"
+    if [ -f "$sls_cfg" ] || [ "$steam_live" -eq 1 ]; then
+        echo "  ${UI_CYAN}Bridge (Opt)${UI_RST}: SLSsteam $sls_status • Steam Client $steam_status"
+    fi
     echo
 
     case "$item_key" in
@@ -19455,7 +19602,7 @@ preview_dashboard() {
             echo
             echo "  ${UI_DIM}Quick Shortcuts:${UI_RST}"
             echo "  • ${UI_CYAN}Ctrl-I${UI_RST} Inject GBE Fork   • ${UI_CYAN}Ctrl-O${UI_RST} Wrappers & Overrides"
-            echo "  • ${UI_CYAN}Ctrl-P${UI_RST} LAN Persona       • ${UI_CYAN}Ctrl-S${UI_RST} Savegame Snapshots"
+            echo "  • ${UI_CYAN}Ctrl-P${UI_RST} LAN Persona       • ${UI_CYAN}Ctrl-B${UI_RST} Save Snapshot • ${UI_CYAN}Ctrl-S${UI_RST} Remote Sync"
             ;;
         *2*|*SEARCH*|*PENCARIAN*)
             echo "${UI_BOX}╭─ SELECTED MODULE: [02] MULTI-STORE CATALOG & PROTONDB ╮${UI_RST}"
@@ -19885,6 +20032,43 @@ preview_dashboard() {
 # Minimal subshell exports: previews dispatch via "$GAMECTL_PREVIEW_BIN" --preview*; keep only contract-pinned functions.
 export -f pull_save_remote remote_sync_interactive manage_game_fixes_interactive preview_fix_entry
 
+resolve_tui_bin() {
+    if [ "${GAMECTL_TUI_BIN+set}" = "set" ]; then
+        [ -n "$GAMECTL_TUI_BIN" ] && [ -x "$GAMECTL_TUI_BIN" ] && { echo "$GAMECTL_TUI_BIN"; return 0; }
+        return 1
+    fi
+    if command -v gamectl-tui >/dev/null 2>&1; then
+        command -v gamectl-tui
+        return 0
+    fi
+    local self_dir="" candidate=""
+    [ -n "${SELF_BIN:-}" ] && self_dir="$(dirname "$SELF_BIN")"
+    for candidate in \
+        "${self_dir:+$self_dir/gamectl-tui}" \
+        "${self_dir:+$self_dir/../bin/gamectl-tui}" \
+        "$HOME/.local/bin/gamectl-tui" \
+        "/usr/local/bin/gamectl-tui" \
+        "/usr/bin/gamectl-tui"; do
+        if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+launch_preferred_tui() {
+    if [ -t 0 ] && [ -t 1 ] && [ "${GAMECTL_TUI_MODE:-auto}" != "legacy" ] && [ "${GAMECTL_TUI_MODE:-auto}" != "fzf" ]; then
+        local tui_bin=""
+        tui_bin="$(resolve_tui_bin 2>/dev/null || true)"
+        if [ -n "$tui_bin" ] && [ -x "$tui_bin" ]; then
+            GAMECTL_BIN="$SELF_BIN" "$tui_bin" "$@"
+            return $?
+        fi
+    fi
+    dashboard_menu
+}
+
 # Top-level Menu
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 case "${1:-}" in
@@ -20008,8 +20192,18 @@ case "${1:-}" in
         fi
         ;;
     get-steam-shortcuts) get_steam_shortcuts_vdf ;;
-    dashboard|menu|--dashboard)
+    dashboard|menu|--dashboard|tui|--tui)
+        launch_preferred_tui
+        ;;
+    --legacy-tui|legacy-tui|--fzf|dashboard-fzf)
         dashboard_menu
+        ;;
+    store-hub|storehub)
+        enter_tui_screen
+        hub_rc=0
+        store_hub_interactive || hub_rc=$?
+        exit_tui_screen
+        [ "$hub_rc" -ne 0 ] && [ "$hub_rc" -ne 1 ] && [ "$hub_rc" -ne 130 ] && exit "$hub_rc"
         ;;
     library|list-ui)
         library_menu true
@@ -20267,9 +20461,17 @@ case "${1:-}" in
                 done
             fi
         else
-            enter_tui_screen
-            manage_active_processes_interactive
-            exit_tui_screen
+            hud_tui_bin=""
+            if [ "${GAMECTL_TUI_MODE:-auto}" != "legacy" ] && [ "${GAMECTL_TUI_MODE:-auto}" != "fzf" ]; then
+                hud_tui_bin="$(resolve_tui_bin 2>/dev/null || true)"
+            fi
+            if [ -n "$hud_tui_bin" ] && [ -x "$hud_tui_bin" ]; then
+                GAMECTL_BIN="$SELF_BIN" "$hud_tui_bin" --tab hud
+            else
+                enter_tui_screen
+                manage_active_processes_interactive
+                exit_tui_screen
+            fi
         fi
         ;;
     downloads|--downloads|download-status|--download-status)
@@ -20405,7 +20607,7 @@ case "${1:-}" in
         print_cli_help
         ;;
     *)
-        dashboard_menu
+        launch_preferred_tui
         ;;
 esac
 fi
