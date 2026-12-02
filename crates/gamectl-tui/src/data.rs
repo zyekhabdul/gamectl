@@ -351,8 +351,8 @@ pub fn load_games(gamectl_bin: &Path) -> Result<Vec<GameEntry>, String> {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "STANDALONE".to_string());
 
-        let is_windows = bin.to_ascii_lowercase().ends_with(".exe")
-            || Path::new(&dir).join("pfx").is_dir();
+        let is_windows =
+            bin.to_ascii_lowercase().ends_with(".exe") || Path::new(&dir).join("pfx").is_dir();
         let has_saves = Path::new(&dir).join("saves").is_dir();
         let snapshot_count = fs::read_dir(Path::new(&dir).join(".save_snapshots"))
             .map(|rd| rd.flatten().count())
@@ -403,7 +403,8 @@ pub fn load_system_summary() -> SystemSummary {
 
     let home = env::var("HOME").unwrap_or_default();
     let gbe_l64 = Path::new(&home).join(".local/share/gbe-fork/regular/x64/libsteam_api.so");
-    let gbe_w64 = Path::new(&home).join(".local/share/gbe-fork/windows/release/regular/x64/steam_api64.dll");
+    let gbe_w64 =
+        Path::new(&home).join(".local/share/gbe-fork/windows/release/regular/x64/steam_api64.dll");
     let gbe_ready = gbe_l64.exists() && gbe_w64.exists();
 
     let active = load_active_pids();
@@ -552,8 +553,16 @@ mod tests {
             bin: "game.exe".into(),
             ..linux_game.clone()
         };
-        assert!(!build_game_actions(Some(&linux_game)).iter().any(|a| a.key == 'p'));
-        assert!(build_game_actions(Some(&win_game)).iter().any(|a| a.key == 'p'));
+        assert!(
+            !build_game_actions(Some(&linux_game))
+                .iter()
+                .any(|a| a.key == 'p')
+        );
+        assert!(
+            build_game_actions(Some(&win_game))
+                .iter()
+                .any(|a| a.key == 'p')
+        );
     }
 
     #[test]
@@ -568,17 +577,40 @@ mod tests {
         let mut lines = Vec::new();
         let p_str = path.to_string_lossy().to_string();
 
-        assert!(read_log_tail_incremental(&p_str, &mut offset, &mut lines, 100));
+        assert!(read_log_tail_incremental(
+            &p_str,
+            &mut offset,
+            &mut lines,
+            100
+        ));
         assert_eq!(lines, vec!["line1", "line2"]);
-        assert!(!read_log_tail_incremental(&p_str, &mut offset, &mut lines, 100));
+        assert!(!read_log_tail_incremental(
+            &p_str,
+            &mut offset,
+            &mut lines,
+            100
+        ));
 
-        let mut f = fs::OpenOptions::new().append(true).open(&path).expect("open append");
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open append");
         writeln!(f, "line3").expect("append line3");
-        assert!(read_log_tail_incremental(&p_str, &mut offset, &mut lines, 100));
+        assert!(read_log_tail_incremental(
+            &p_str,
+            &mut offset,
+            &mut lines,
+            100
+        ));
         assert_eq!(lines, vec!["line1", "line2", "line3"]);
 
         fs::write(&path, "reset1\n").expect("truncate rewrite");
-        assert!(read_log_tail_incremental(&p_str, &mut offset, &mut lines, 100));
+        assert!(read_log_tail_incremental(
+            &p_str,
+            &mut offset,
+            &mut lines,
+            100
+        ));
         assert_eq!(lines, vec!["reset1"]);
         let _ = fs::remove_file(&path);
     }

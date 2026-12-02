@@ -179,10 +179,7 @@ impl App {
         };
 
         for g in &mut self.games {
-            g.running_pid = procs
-                .iter()
-                .find(|p| p.dir == g.dir)
-                .map(|p| p.pid);
+            g.running_pid = procs.iter().find(|p| p.dir == g.dir).map(|p| p.pid);
         }
 
         self.active_processes = procs;
@@ -217,7 +214,10 @@ impl App {
     }
 
     pub fn snap_log_to_bottom(&mut self) {
-        let max_top = self.log_lines.len().saturating_sub(self.log_viewport_rows.max(1));
+        let max_top = self
+            .log_lines
+            .len()
+            .saturating_sub(self.log_viewport_rows.max(1));
         self.log_scroll = max_top;
     }
 
@@ -228,7 +228,10 @@ impl App {
     pub fn open_live_hud_for_pid(&mut self, pid: Option<u32>) {
         self.tick_live_hud();
         if let Some(target_pid) = pid
-            && let Some(idx) = self.active_processes.iter().position(|p| p.pid == target_pid)
+            && let Some(idx) = self
+                .active_processes
+                .iter()
+                .position(|p| p.pid == target_pid)
         {
             self.selected_process = idx;
             self.tick_live_hud();
@@ -465,7 +468,10 @@ impl App {
                 }
             },
             ActiveTab::LiveHud => {
-                let max_top = self.log_lines.len().saturating_sub(self.log_viewport_rows.max(1));
+                let max_top = self
+                    .log_lines
+                    .len()
+                    .saturating_sub(self.log_viewport_rows.max(1));
                 if self.log_scroll < max_top {
                     self.log_scroll += 1;
                 }
@@ -491,7 +497,10 @@ impl App {
             self.follow_log = false;
             self.log_scroll = self.log_scroll.saturating_sub(step);
         } else {
-            let max_top = self.log_lines.len().saturating_sub(self.log_viewport_rows.max(1));
+            let max_top = self
+                .log_lines
+                .len()
+                .saturating_sub(self.log_viewport_rows.max(1));
             self.log_scroll = (self.log_scroll + step).min(max_top);
             if self.log_scroll >= max_top {
                 self.follow_log = true;
@@ -549,7 +558,11 @@ impl App {
             ),
             ActionKind::Wrappers => (
                 format!("Wrappers ({})", game.title),
-                vec!["configure-wrappers".into(), game.dir.clone(), game.title.clone()],
+                vec![
+                    "configure-wrappers".into(),
+                    game.dir.clone(),
+                    game.title.clone(),
+                ],
                 false,
                 false,
                 false,
@@ -586,7 +599,11 @@ impl App {
             ),
             ActionKind::LanAndPersona => (
                 format!("LAN Persona ({})", game.title),
-                vec!["set-id-interactive".into(), game.dir.clone(), game.title.clone()],
+                vec![
+                    "set-id-interactive".into(),
+                    game.dir.clone(),
+                    game.title.clone(),
+                ],
                 false,
                 false,
                 false,
@@ -674,15 +691,13 @@ impl App {
                     pause_after: true,
                 },
             ],
-            ActiveTab::Downloads => vec![
-                TabMenuItem {
-                    category: "MONITOR",
-                    label: "Interactive Download Monitor",
-                    description: "Inspect active standalone CDN & Steam ACF downloads",
-                    args: vec!["downloads".into()],
-                    pause_after: false,
-                },
-            ],
+            ActiveTab::Downloads => vec![TabMenuItem {
+                category: "MONITOR",
+                label: "Interactive Download Monitor",
+                description: "Inspect active standalone CDN & Steam ACF downloads",
+                args: vec!["downloads".into()],
+                pause_after: false,
+            }],
             ActiveTab::Settings => vec![
                 TabMenuItem {
                     category: "CONFIG",

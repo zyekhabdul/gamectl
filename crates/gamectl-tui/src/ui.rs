@@ -123,7 +123,10 @@ fn render_game_list(frame: &mut Frame, app: &App, area: Rect) {
             app.filter_query
         )
     } else {
-        format!(" Library [{store}] ({}) | / Filter | t Store ", filtered.len())
+        format!(
+            " Library [{store}] ({}) | / Filter | t Store ",
+            filtered.len()
+        )
     };
 
     let block = Block::default()
@@ -175,7 +178,9 @@ fn render_game_list(frame: &mut Frame, app: &App, area: Rect) {
                 )),
             ]
         };
-        let p = Paragraph::new(empty_lines).block(block).wrap(Wrap { trim: false });
+        let p = Paragraph::new(empty_lines)
+            .block(block)
+            .wrap(Wrap { trim: false });
         frame.render_widget(p, area);
         return;
     }
@@ -185,7 +190,10 @@ fn render_game_list(frame: &mut Frame, app: &App, area: Rect) {
         .iter()
         .map(|g| {
             let badge = if g.running_pid.is_some() {
-                Span::styled("[RUN] ", Style::default().fg(GREEN).add_modifier(Modifier::BOLD))
+                Span::styled(
+                    "[RUN] ",
+                    Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
+                )
             } else if g.status.contains("GBE") {
                 Span::styled("[GBE] ", Style::default().fg(GREEN))
             } else if g.status.contains("VALVE") {
@@ -313,7 +321,10 @@ fn render_game_actions(frame: &mut Frame, app: &App, area: Rect) {
                 String::new()
             };
             ListItem::new(Line::from(vec![
-                Span::styled(format!("[{}] ", a.key), Style::default().fg(CYAN).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    format!("[{}] ", a.key),
+                    Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+                ),
                 Span::styled(format!("{:<12} ", a.category), Style::default().fg(ACCENT)),
                 Span::styled(a.label, Style::default().add_modifier(Modifier::BOLD)),
                 Span::styled(desc, Style::default().fg(DIM)),
@@ -342,7 +353,10 @@ fn render_tab_menu(frame: &mut Frame, app: &App, area: Rect) {
         .iter()
         .map(|item| {
             ListItem::new(Line::from(vec![
-                Span::styled(format!("[{:<9}] ", item.category), Style::default().fg(ACCENT)),
+                Span::styled(
+                    format!("[{:<9}] ", item.category),
+                    Style::default().fg(ACCENT),
+                ),
                 Span::styled(item.label, Style::default().add_modifier(Modifier::BOLD)),
             ]))
         })
@@ -369,7 +383,10 @@ fn render_tab_menu(frame: &mut Frame, app: &App, area: Rect) {
     let gbe_span = if app.system.gbe_ready {
         Span::styled("READY", Style::default().fg(GREEN))
     } else {
-        Span::styled("PARTIAL / MISSING (Run Setup GBE)", Style::default().fg(AMBER))
+        Span::styled(
+            "PARTIAL / MISSING (Run Setup GBE)",
+            Style::default().fg(AMBER),
+        )
     };
 
     let mut detail_lines = vec![
@@ -416,7 +433,10 @@ fn render_tab_menu(frame: &mut Frame, app: &App, area: Rect) {
     let right_block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(BORDER_DIM))
-        .title(Span::styled(" Details & Runtime ", Style::default().fg(ACCENT)));
+        .title(Span::styled(
+            " Details & Runtime ",
+            Style::default().fg(ACCENT),
+        ));
     let p = Paragraph::new(detail_lines)
         .block(right_block)
         .wrap(Wrap { trim: false });
@@ -458,7 +478,11 @@ fn render_live_hud(frame: &mut Frame, app: &mut App, area: Rect) {
             ("[RUNNING]", GREEN)
         };
         let proc_idx = if proc_count > 1 {
-            format!(" [{}/{}] ([ / ] switch)", app.selected_process + 1, proc_count)
+            format!(
+                " [{}/{}] ([ / ] switch)",
+                app.selected_process + 1,
+                proc_count
+            )
         } else {
             String::new()
         };
@@ -478,16 +502,30 @@ fn render_live_hud(frame: &mut Frame, app: &mut App, area: Rect) {
             ]),
             Line::from(vec![
                 Span::styled("Status  : ", Style::default().fg(CYAN)),
-                Span::styled(badge, Style::default().fg(badge_color).add_modifier(Modifier::BOLD)),
-                Span::raw(format!("  PID: {} ({rtype})  Sandbox: {}", p.pid, if p.sandboxed { "1" } else { "0" })),
+                Span::styled(
+                    badge,
+                    Style::default()
+                        .fg(badge_color)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(format!(
+                    "  PID: {} ({rtype})  Sandbox: {}",
+                    p.pid,
+                    if p.sandboxed { "1" } else { "0" }
+                )),
             ]),
             Line::from(vec![
                 Span::styled("Log File: ", Style::default().fg(CYAN)),
-                Span::styled(truncate_middle(&p.log_file, val_w), Style::default().fg(DIM)),
+                Span::styled(
+                    truncate_middle(&p.log_file, val_w),
+                    Style::default().fg(DIM),
+                ),
             ]),
             Line::from(vec![
                 Span::styled("Controls: ", Style::default().fg(ACCENT)),
-                Span::raw("[p] Pause/Resume  [x] Stop  [K] ForceKill  [f] Follow  [t] Trainer  [e] scanmem"),
+                Span::raw(
+                    "[p] Pause/Resume  [x] Stop  [K] ForceKill  [f] Follow  [t] Trainer  [e] scanmem",
+                ),
             ]),
         ]
     } else if !app.watched_log_path.is_empty() {
@@ -501,12 +539,21 @@ fn render_live_hud(frame: &mut Frame, app: &mut App, area: Rect) {
             ]),
             Line::from(vec![
                 Span::styled("Status  : ", Style::default().fg(CYAN)),
-                Span::styled("[EXITED]", Style::default().fg(AMBER).add_modifier(Modifier::BOLD)),
-                Span::styled(" — Process finished; showing final log output below", Style::default().fg(DIM)),
+                Span::styled(
+                    "[EXITED]",
+                    Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    " — Process finished; showing final log output below",
+                    Style::default().fg(DIM),
+                ),
             ]),
             Line::from(vec![
                 Span::styled("Log File: ", Style::default().fg(CYAN)),
-                Span::styled(truncate_middle(&app.watched_log_path, val_w), Style::default().fg(DIM)),
+                Span::styled(
+                    truncate_middle(&app.watched_log_path, val_w),
+                    Style::default().fg(DIM),
+                ),
             ]),
             Line::from(Span::styled(
                 "Launch a game from [1] Library to start a new live session.",
@@ -527,12 +574,21 @@ fn render_live_hud(frame: &mut Frame, app: &mut App, area: Rect) {
         ]
     };
 
-    frame.render_widget(Paragraph::new(status_lines).block(header_block), status_area);
+    frame.render_widget(
+        Paragraph::new(status_lines).block(header_block),
+        status_area,
+    );
 
     let follow_badge = if app.follow_log {
-        Span::styled(" [FOLLOW: ON] ", Style::default().fg(GREEN).add_modifier(Modifier::BOLD))
+        Span::styled(
+            " [FOLLOW: ON] ",
+            Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
+        )
     } else {
-        Span::styled(" [FOLLOW: PAUSED - press f] ", Style::default().fg(AMBER).add_modifier(Modifier::BOLD))
+        Span::styled(
+            " [FOLLOW: PAUSED - press f] ",
+            Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+        )
     };
 
     let log_title = Line::from(vec![
@@ -554,7 +610,9 @@ fn render_live_hud(frame: &mut Frame, app: &mut App, area: Rect) {
         } else {
             "Waiting for log output from process..."
         };
-        let p = Paragraph::new(msg).style(Style::default().fg(DIM)).block(log_block);
+        let p = Paragraph::new(msg)
+            .style(Style::default().fg(DIM))
+            .block(log_block);
         frame.render_widget(p, log_area);
         return;
     }
@@ -572,12 +630,26 @@ fn render_live_hud(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
-    let gbe_badge = if app.system.gbe_ready { "GBE:OK" } else { "GBE:PARTIAL" };
-    let active_color = if app.system.active_count > 0 { GREEN } else { DIM };
+    let gbe_badge = if app.system.gbe_ready {
+        "GBE:OK"
+    } else {
+        "GBE:PARTIAL"
+    };
+    let active_color = if app.system.active_count > 0 {
+        GREEN
+    } else {
+        DIM
+    };
 
     let status_line = Line::from(vec![
-        Span::styled(" ACTIVE: ", Style::default().fg(CYAN).add_modifier(Modifier::BOLD)),
-        Span::styled(&app.system.active_summary, Style::default().fg(active_color)),
+        Span::styled(
+            " ACTIVE: ",
+            Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            &app.system.active_summary,
+            Style::default().fg(active_color),
+        ),
         Span::styled(format!(" │ {gbe_badge} │ "), Style::default().fg(DIM)),
         Span::styled(&app.status_msg, Style::default().fg(AMBER)),
     ]);
@@ -638,7 +710,10 @@ fn render_which_key(frame: &mut Frame, app: &App, area: Rect) {
                 Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
             ),
             Span::styled(format!("{:<12} ", a.category), Style::default().fg(ACCENT)),
-            Span::styled(format!("{:<24} ", a.label), Style::default().add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("{:<24} ", a.label),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
             Span::styled(a.description, Style::default().fg(DIM)),
         ]));
     }
@@ -650,7 +725,9 @@ fn render_which_key(frame: &mut Frame, app: &App, area: Rect) {
             title,
             Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
         ));
-    let p = Paragraph::new(lines).block(block).wrap(Wrap { trim: false });
+    let p = Paragraph::new(lines)
+        .block(block)
+        .wrap(Wrap { trim: false });
     frame.render_widget(p, popup);
 }
 
@@ -663,7 +740,9 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
             "  GLOBAL NAVIGATION",
             Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
         )),
-        Line::from("  1 - 6          Switch top tabs (Library, Store, Downloads, Live HUD, Settings, System)"),
+        Line::from(
+            "  1 - 6          Switch top tabs (Library, Store, Downloads, Live HUD, Settings, System)",
+        ),
         Line::from("  h              Jump directly to Live Process HUD & auto-tailing log"),
         Line::from("  Tab            Toggle focus between Game List and Quick Actions"),
         Line::from("  r              Refresh installed games and active PIDs"),
@@ -675,9 +754,15 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
             Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
         )),
         Line::from("  /              Live filter games by title or AppID"),
-        Line::from("  s              Cycle store filter (ALL / STEAM / GOG / EPIC / AMAZON / STANDALONE)"),
-        Line::from("  Enter          Launch selected game (or manage if running) / run selected action"),
-        Line::from("  Space / a      Open Which-Key popup with all per-game actions & descriptions"),
+        Line::from(
+            "  s              Cycle store filter (ALL / STEAM / GOG / EPIC / AMAZON / STANDALONE)",
+        ),
+        Line::from(
+            "  Enter          Launch selected game (or manage if running) / run selected action",
+        ),
+        Line::from(
+            "  Space / a      Open Which-Key popup with all per-game actions & descriptions",
+        ),
         Line::from(""),
         Line::from(Span::styled(
             "  DIRECT GAME HOTKEYS (Press directly or via Space)",
@@ -696,6 +781,8 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
             " gamectl-tui :: Feature & Shortcut Guide (Esc or ? to close) ",
             Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
         ));
-    let p = Paragraph::new(lines).block(block).wrap(Wrap { trim: false });
+    let p = Paragraph::new(lines)
+        .block(block)
+        .wrap(Wrap { trim: false });
     frame.render_widget(p, popup);
 }
