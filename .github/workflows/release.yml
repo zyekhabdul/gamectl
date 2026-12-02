@@ -55,6 +55,14 @@ jobs:
           chmod +x bin/gamectl-core
           strip bin/gamectl-core || true
 
+      - name: Compile native Ratatui cockpit TUI (gamectl-tui)
+        run: |
+          cargo build --locked --release --manifest-path crates/gamectl-tui/Cargo.toml --bin gamectl-tui
+          mkdir -p bin
+          cp -f crates/gamectl-tui/target/release/gamectl-tui bin/gamectl-tui
+          chmod +x bin/gamectl-tui
+          strip bin/gamectl-tui || true
+
       - name: Build Debian (.deb) package
         run: bash packaging/debian/build-deb.sh
 
@@ -63,9 +71,11 @@ jobs:
           mkdir -p dist-arch
           cp -f bin/gamectl-depot-dl "dist-arch/gamectl-depot-dl-linux-${{ matrix.arch }}"
           cp -f bin/gamectl-core "dist-arch/gamectl-core-linux-${{ matrix.arch }}"
+          cp -f bin/gamectl-tui "dist-arch/gamectl-tui-linux-${{ matrix.arch }}"
           if [ "${{ matrix.arch }}" = "x86_64" ]; then
             cp -f bin/gamectl-depot-dl dist-arch/gamectl-depot-dl
             cp -f bin/gamectl-core dist-arch/gamectl-core
+            cp -f bin/gamectl-tui dist-arch/gamectl-tui
           fi
           cp -f packaging/debian/*.deb dist-arch/
 
@@ -115,6 +125,9 @@ jobs:
             dist/gamectl-core
             dist/gamectl-core-linux-x86_64
             dist/gamectl-core-linux-aarch64
+            dist/gamectl-tui
+            dist/gamectl-tui-linux-x86_64
+            dist/gamectl-tui-linux-aarch64
             dist/*.deb
             dist/SHA256SUMS
           generate_release_notes: true

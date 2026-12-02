@@ -13,6 +13,9 @@ fi
 if [ -f "$PROJECT_ROOT/scripts/build-core.sh" ] && [ -d "$PROJECT_ROOT/crates/gamectl-core" ]; then
     "$PROJECT_ROOT/scripts/build-core.sh" --check >/dev/null 2>&1 || "$PROJECT_ROOT/scripts/build-core.sh"
 fi
+if [ -f "$PROJECT_ROOT/scripts/build-tui.sh" ] && [ -d "$PROJECT_ROOT/crates/gamectl-tui" ]; then
+    "$PROJECT_ROOT/scripts/build-tui.sh" --check >/dev/null 2>&1 || "$PROJECT_ROOT/scripts/build-tui.sh"
+fi
 
 PKG_ARCH="all"
 if [ -f "$PROJECT_ROOT/bin/gamectl-depot-dl" ]; then
@@ -68,6 +71,10 @@ fi
 if [ -f "$PROJECT_ROOT/bin/gamectl-core" ]; then
     cp "$PROJECT_ROOT/bin/gamectl-core" "$WORK_DIR/usr/bin/gamectl-core"
     chmod 755 "$WORK_DIR/usr/bin/gamectl-core"
+fi
+if [ -f "$PROJECT_ROOT/bin/gamectl-tui" ]; then
+    cp "$PROJECT_ROOT/bin/gamectl-tui" "$WORK_DIR/usr/bin/gamectl-tui"
+    chmod 755 "$WORK_DIR/usr/bin/gamectl-tui"
 fi
 ln -sf gamectl "$WORK_DIR/usr/bin/game"
 

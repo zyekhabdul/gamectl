@@ -50,7 +50,8 @@ jobs:
             ~/.cargo/git/db/
             crates/depot-dl/target/
             crates/gamectl-core/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('crates/depot-dl/Cargo.lock', 'crates/gamectl-core/Cargo.lock') }}
+            crates/gamectl-tui/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('crates/depot-dl/Cargo.lock', 'crates/gamectl-core/Cargo.lock', 'crates/gamectl-tui/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
 
@@ -64,16 +65,19 @@ jobs:
         run: |
           cargo fmt --manifest-path crates/depot-dl/Cargo.toml --check
           cargo fmt --manifest-path crates/gamectl-core/Cargo.toml --check
+          cargo fmt --manifest-path crates/gamectl-tui/Cargo.toml --check
 
       - name: Lint Rust crates (cargo clippy)
         run: |
           cargo clippy --manifest-path crates/depot-dl/Cargo.toml --locked --all-targets -- -D warnings
           cargo clippy --manifest-path crates/gamectl-core/Cargo.toml --locked --all-targets -- -D warnings
+          cargo clippy --manifest-path crates/gamectl-tui/Cargo.toml --locked --all-targets -- -D warnings
 
       - name: Execute Rust crate test suites
         run: |
           cargo test --manifest-path crates/depot-dl/Cargo.toml --locked --verbose
           cargo test --manifest-path crates/gamectl-core/Cargo.toml --locked --verbose
+          cargo test --manifest-path crates/gamectl-tui/Cargo.toml --locked --verbose
 
       - name: Compile native Rust binaries
         run: |
@@ -81,6 +85,8 @@ jobs:
           ./scripts/build-depot-dl.sh --check
           ./scripts/build-core.sh --force
           ./scripts/build-core.sh --check
+          ./scripts/build-tui.sh --force
+          ./scripts/build-tui.sh --check
 
       - name: Execute CLI regression and integrity harness
         run: ./tests/test_cli.sh < /dev/null

@@ -70,6 +70,30 @@
             mainProgram = "gamectl-core";
           };
         };
+        gamectlTui = pkgs.rustPlatform.buildRustPackage {
+          pname = "gamectl-tui";
+          version = "0.1.0";
+
+          src = pkgs.lib.cleanSourceWith {
+            src = ./crates/gamectl-tui;
+            filter = path: type:
+              (baseNameOf path != "target") && (pkgs.lib.cleanSourceFilter path type);
+          };
+
+          cargoLock = {
+            lockFile = ./crates/gamectl-tui/Cargo.lock;
+          };
+
+          cargoBuildFlags = [ "--bin" "gamectl-tui" ];
+
+          meta = with pkgs.lib; {
+            description = "Native Ratatui cockpit TUI for gamectl";
+            homepage = "https://github.com/zyekhabdul/gamectl";
+            license = licenses.mit;
+            platforms = platforms.linux;
+            mainProgram = "gamectl-tui";
+          };
+        };
         gamectl = pkgs.stdenv.mkDerivation {
           pname = "gamectl";
           version = "1.6.0";
@@ -83,6 +107,7 @@
             chmod +x $out/bin/gamectl
             ln -sf ${depotDl}/bin/gamectl-depot-dl $out/bin/gamectl-depot-dl
             ln -sf ${gamectlCore}/bin/gamectl-core $out/bin/gamectl-core
+            ln -sf ${gamectlTui}/bin/gamectl-tui $out/bin/gamectl-tui
             wrapProgram $out/bin/gamectl \
               --prefix PATH : "$out/bin:${pkgs.lib.makeBinPath runtimeDeps}"
             ln -sf gamectl $out/bin/game
@@ -110,6 +135,7 @@
           inherit gamectl;
           depot-dl = depotDl;
           gamectl-core = gamectlCore;
+          gamectl-tui = gamectlTui;
         };
 
         apps = {
@@ -121,6 +147,9 @@
           };
           gamectl-core = flake-utils.lib.mkApp {
             drv = gamectlCore;
+          };
+          gamectl-tui = flake-utils.lib.mkApp {
+            drv = gamectlTui;
           };
         };
       }

@@ -23,7 +23,7 @@
 # WORK PACKET 46: NATIVE RATATUI COCKPIT COMPLETION & FAST RUST SCANNER
 
 - **Track**: UX / Performance / Distribution Parity (WP46)
-- **Status**: PLANNED [1/6 BASELINE READY — 5 PACKETS PENDING]
+- **Status**: IN PROGRESS [2/6 PACKETS DONE — 4 PACKETS PENDING]
 - **Target Files**:
   - **Rust (`crates/gamectl-core/`, `crates/gamectl-tui/`)**: scanner JSON/TSV di `gamectl-core`, native tabs (`Store`, `Downloads`, `System`, `Settings`) + mouse capture di `gamectl-tui`.
   - **Bash, Packaging & CI**: `src/steam/20_discovery.sh`, `completions/gamectl.bash`, `packaging/arch/PKGBUILD`, `packaging/aur-git/PKGBUILD`, `packaging/debian/build-deb.sh`, `flake.nix`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `tests/test_cli.sh`.
@@ -66,7 +66,8 @@
 - **Definition of Done (DoD)**:
   - Seluruh tab `1..6` di `gamectl-tui` beroperasi penuh secara native (mouse + keyboard) tanpa melompat ke `fzf`.
 
-### [ ] Packet 46-5: Packaging, Completions & CI/Release Parity untuk `gamectl-tui`
+### [x] Packet 46-5: Packaging, Completions & CI/Release Parity untuk `gamectl-tui`
+- **Status**: DONE — `gamectl-tui` integrated across CI, multi-arch release, Arch/AUR/Debian/Nix packaging, bash completions, and `tests/test_cli.sh` contracts.
 - **Masalah**: `packaging/` (`PKGBUILD`, `build-deb.sh`, `flake.nix`), `completions/gamectl.bash`, dan `.github/workflows/` belum menyertakan `gamectl-tui` maupun subcommand baru (`store-hub`, `--legacy-tui`, `live stop|kill`).
 - **Langkah Teknis**:
   1. Tambahkan build & install `gamectl-tui` pada `packaging/arch/PKGBUILD`, `packaging/aur-git/PKGBUILD`, `packaging/debian/build-deb.sh`, `flake.nix`, `.github/workflows/ci.yml`, dan `.github/workflows/release.yml` (asset `gamectl-tui-linux-x86_64` / `aarch64` + `SHA256SUMS`).

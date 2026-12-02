@@ -49,6 +49,8 @@ prepare() {
     cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
     cd "$srcdir/gamectl/crates/gamectl-core"
     cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+    cd "$srcdir/gamectl/crates/gamectl-tui"
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
@@ -63,6 +65,10 @@ build() {
         cd crates/gamectl-core
         cargo build --frozen --release --bin gamectl-core
     )
+    (
+        cd crates/gamectl-tui
+        cargo build --frozen --release --bin gamectl-tui
+    )
 }
 
 package() {
@@ -72,6 +78,7 @@ package() {
     install -Dm755 bin/gamectl "$pkgdir/usr/bin/gamectl"
     install -Dm755 crates/depot-dl/target/release/gamectl-depot-dl "$pkgdir/usr/bin/gamectl-depot-dl"
     install -Dm755 crates/gamectl-core/target/release/gamectl-core "$pkgdir/usr/bin/gamectl-core"
+    install -Dm755 crates/gamectl-tui/target/release/gamectl-tui "$pkgdir/usr/bin/gamectl-tui"
     ln -sf gamectl "$pkgdir/usr/bin/game"
 
     # Install shell autocompletion
