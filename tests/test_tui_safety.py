@@ -139,8 +139,25 @@ library_menu
 
     def test_nested_fzf_failure_reaches_dashboard(self):
         self.scripted_fzf([(0, "\n5\tSettings\n"), (2, "")])
-        rc, output = self.run_pty([ROOT / "bin/gamectl"])
+        rc, output = self.run_pty([ROOT / "bin/gamectl", "--legacy-tui"])
         self.assertEqual(rc, 2, output.decode(errors="replace")[-2000:])
+
+    def test_default_entrypoint_prefers_gamectl_tui_and_falls_back_to_fzf(self):
+        stub_dir = self.base / "tui-stubs"
+        stub_dir.mkdir()
+        tui_stub = stub_dir / "gamectl-tui"
+        tui_stub.write_text("#!/bin/sh\nprintf 'TUI_OK:%s\\n' \"$GAMECTL_BIN\"\nexit 0\n")
+        tui_stub.chmod(0o755)
+        with patch.dict(self.env, {"GAMECTL_TUI_BIN": str(tui_stub)}):
+            rc, output = self.run_pty([ROOT / "bin/gamectl"])
+        self.assertEqual(rc, 0, output.decode(errors="replace"))
+        self.assertIn(b"TUI_OK:", output)
+
+        self.scripted_fzf([(130, "")])
+        with patch.dict(self.env, {"GAMECTL_TUI_BIN": ""}):
+            rc, output = self.run_pty([ROOT / "bin/gamectl"])
+        self.assertEqual(rc, 0, output.decode(errors="replace"))
+        self.assertEqual((self.base / "fzf-counter").read_text(), "1")
 
     def test_all_nested_selection_failures_preserve_error_status(self):
         self.game.joinpath(".save_snapshots/slot1").mkdir(parents=True)
@@ -378,7 +395,7 @@ game_controller_hud "$test_pid" "Player's 測試 $HOME" "$TEST_LOG" "$TEST_GAME"
         for code in (2, 127):
             stub.write_text(f"#!/bin/sh\nexit {code}\n")
             stub.chmod(0o755)
-            for args in (["fixes", "105600", "Test", self.game], ["logs"], ["library"], []):
+            for args in (["fixes", "105600", "Test", self.game], ["logs"], ["library"], ["--legacy-tui"]):
                 with self.subTest(code=code, menu=args[:1]):
                     rc, output = self.run_pty([ROOT / "bin/gamectl", *args])
                     self.assertEqual(rc, code, output.decode(errors="replace")[-2000:])
