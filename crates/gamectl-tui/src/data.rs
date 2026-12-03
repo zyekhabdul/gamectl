@@ -313,19 +313,74 @@ fn load_active_pids() -> Vec<(String, String, u32)> {
         .collect()
 }
 
-pub fn load_games(gamectl_bin: &Path) -> Result<Vec<GameEntry>, String> {
-    let output = Command::new(gamectl_bin)
-        .arg("--list")
-        .output()
-        .map_err(|e| format!("Failed to execute {}: {e}", gamectl_bin.display()))?;
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
 
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("gamectl --list failed: {}", err.trim()));
+pub fn resolve_gamectl_core_bin(gamectl_bin: &Path) -> Option<PathBuf> {
+    if let Ok(p) = env::var("GAMECTL_CORE_BIN") {
+        let trimmed = p.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let cand = PathBuf::from(trimmed);
+        return is_executable_file(&cand).then_some(cand);
     }
 
-    let active = load_active_pids();
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    if let Some(dir) = gamectl_bin.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        let sib = dir.join("gamectl-core");
+        if is_executable_file(&sib) {
+            return Some(sib);
+        }
+    }
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sib = dir.join("gamectl-core");
+        if is_executable_file(&sib) {
+            return Some(sib);
+        }
+    }
+    let local = PathBuf::from("bin/gamectl-core");
+    if is_executable_file(&local) {
+        return Some(local);
+    }
+    if let Ok(home) = env::var("HOME")
+        && !home.is_empty()
+    {
+        let home_bin = Path::new(&home).join(".local/bin/gamectl-core");
+        if is_executable_file(&home_bin) {
+            return Some(home_bin);
+        }
+    }
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            let cand = dir.join("gamectl-core");
+            if is_executable_file(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_games_tsv(stdout: &str, active: &[(String, String, u32)]) -> Vec<GameEntry> {
     let mut games = Vec::new();
 
     for line in stdout.lines() {
@@ -376,7 +431,32 @@ pub fn load_games(gamectl_bin: &Path) -> Result<Vec<GameEntry>, String> {
         });
     }
 
-    Ok(games)
+    games
+}
+
+pub fn load_games(gamectl_bin: &Path) -> Result<Vec<GameEntry>, String> {
+    let active = load_active_pids();
+
+    if let Some(core_bin) = resolve_gamectl_core_bin(gamectl_bin)
+        && let Ok(out) = Command::new(&core_bin).args(["scan", "--tsv"]).output()
+        && out.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        return Ok(parse_games_tsv(&stdout, &active));
+    }
+
+    let output = Command::new(gamectl_bin)
+        .arg("--list")
+        .output()
+        .map_err(|e| format!("Failed to execute {}: {e}", gamectl_bin.display()))?;
+
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("gamectl --list failed: {}", err.trim()));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(parse_games_tsv(&stdout, &active))
 }
 
 pub fn load_system_summary() -> SystemSummary {
@@ -613,5 +693,30 @@ mod tests {
         ));
         assert_eq!(lines, vec!["reset1"]);
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn parse_games_tsv_handles_raw_and_formatted_rows() {
+        let raw_core = "105600  \tTerraria              \t[GBE_FORK]  \t/games/Terraria\tTerraria.bin.x86_64\tSTEAM\n\
+                        142050  \tHollow Knight         \t[GOG]       \t/games/HK\thollow.exe\tGOG\n";
+        let active = vec![("/games/HK".to_string(), "Hollow Knight".to_string(), 4242)];
+        let parsed = parse_games_tsv(raw_core, &active);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].appid, "105600");
+        assert_eq!(parsed[0].status, "GBE_FORK");
+        assert_eq!(parsed[0].store, "STEAM");
+        assert!(!parsed[0].is_windows);
+        assert_eq!(parsed[0].running_pid, None);
+
+        assert_eq!(parsed[1].appid, "142050");
+        assert_eq!(parsed[1].status, "GOG");
+        assert!(parsed[1].is_windows);
+        assert_eq!(parsed[1].running_pid, Some(4242));
+
+        let ansi_legacy = "\x1b[2m105600\x1b[0m\t\x1b[1mTerraria\x1b[0m\t\x1b[32m[GBE_FORK]  \x1b[0m\t/games/Terraria\tTerraria\tSTEAM\n";
+        let parsed_legacy = parse_games_tsv(ansi_legacy, &[]);
+        assert_eq!(parsed_legacy.len(), 1);
+        assert_eq!(parsed_legacy[0].status, "GBE_FORK");
+        assert_eq!(parsed_legacy[0].title, "Terraria");
     }
 }

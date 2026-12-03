@@ -10,5 +10,6 @@ pub mod error;
 pub mod freebies;
 pub mod gog;
 pub mod manifest;
+pub mod scan;
 
 pub use error::{CoreError, Result};

@@ -23,7 +23,7 @@
 # WORK PACKET 46: NATIVE RATATUI COCKPIT COMPLETION & FAST RUST SCANNER
 
 - **Track**: UX / Performance / Distribution Parity (WP46)
-- **Status**: IN PROGRESS [2/6 PACKETS DONE — 4 PACKETS PENDING]
+- **Status**: IN PROGRESS [3/6 PACKETS DONE — 3 PACKETS PENDING]
 - **Target Files**:
   - **Rust (`crates/gamectl-core/`, `crates/gamectl-tui/`)**: scanner JSON/TSV di `gamectl-core`, native tabs (`Store`, `Downloads`, `System`, `Settings`) + mouse capture di `gamectl-tui`.
   - **Bash, Packaging & CI**: `src/steam/20_discovery.sh`, `completions/gamectl.bash`, `packaging/arch/PKGBUILD`, `packaging/aur-git/PKGBUILD`, `packaging/debian/build-deb.sh`, `flake.nix`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `tests/test_cli.sh`.
@@ -31,7 +31,8 @@
 ### [x] Packet 46-0 (Baseline): Multi-Pane Ratatui Prototype, Entrypoint Routing & Auto-Tail Live HUD
 - **Status**: DONE — Terverifikasi (`cargo test 4/4`, `clippy 0 warnings`, E2E PTY `Launch -> 4 Live HUD`, `test_cli.sh 148/148`, `test_remediation.sh 68/68`, `unittest 43/43`).
 
-### [ ] Packet 46-1: Native Fast Library Scanner (`gamectl-core scan`) & Sub-50ms TUI Startup
+### [x] Packet 46-1: Native Fast Library Scanner (`gamectl-core scan`) & Sub-50ms TUI Startup
+- **Status**: DONE — `gamectl-core` CLI dipecah modular ke `src/bin/cli/{mod,common,epic,gog,scan}.rs` + `crates/gamectl-core/src/scan.rs`; `gamectl-tui/src/data.rs` memprioritaskan `gamectl-core scan --tsv`. Cold scan turun dari `625–671 ms` (`bin/gamectl --list --refresh`) menjadi `64.31 ms` cold / `6.22–7.05 ms` warm (`gamectl-core scan --tsv`). Terverifikasi: `cargo test` (`43` core + `5` tui), `unittest 44/44` (termasuk `test_rust_scanner_parity_and_speed`), `test_cli.sh 148/148`, `test_remediation.sh 68/68`.
 - **Masalah**: `gamectl-tui` saat ini memanggil subprocess `bin/gamectl --list` (`src/steam/20_discovery.sh`, 453 LOC) yang memakan `1.5s–5s` pada cold cache karena banyak fork subshell Bash.
 - **Langkah Teknis**:
   1. Tambahkan modul scanner lintas-library (`~/Games`, `~/.config/gamectl/libraries`, Steam `libraryfolders.vdf` + `appmanifest_*.acf`, `goggame-*.info` / `gog_installed.json`, Epic/Amazon manifests) di `crates/gamectl-core` (`gamectl-core scan --json|--tsv`) dengan kontrak deduplikasi symlink & validasi kontrol karakter identik dengan `20_discovery.sh`.
