@@ -152,7 +152,7 @@ Usage:
                       Resume paused game process (cgroups v2 thaw or SIGCONT)
   gamectl toggle-pause <pid|dir|title> [--dry-run]
                       Toggle paused state of active game process
-  gamectl live <pause|resume|toggle-pause|status|attach> [args...]
+  gamectl live <pause|resume|toggle-pause|stop|kill|status|attach> [args...]
                       Live process control & optional tool bridge (scanmem/pince/ceserver)
   gamectl trainer <dir> [trainer_path] [--force] [--dry-run]
                       Launch verified trainer inside game prefix (.trainers/, snapshot & AC guarded)
@@ -870,6 +870,16 @@ exit_tui_screen() {
     return 0
 }
 
+# Select supported fzf modal wrap option from `fzf --help` output
+_probe_fzf_modal_wrap() {
+    local fzf_help="${1:-}"
+    if printf '%s\n' "$fzf_help" | grep -Fq -- '--wrap[=MODE]'; then
+        printf '%s\n' "--wrap=word"
+    elif printf '%s\n' "$fzf_help" | grep -Eq '(^|[[:space:]])--wrap([[:space:]]|$)'; then
+        printf '%s\n' "--wrap"
+    fi
+}
+
 # Clean FZF Modal Notification Dialog (Zero-Flicker)
 tui_modal_notice() {
     local title="${1:-Notice}"
@@ -884,12 +894,24 @@ tui_modal_notice() {
     require_tui "$title" || return $?
     flush_tty_input
 
+    local -a wrap_args=()
+    local fzf_bin="" fzf_help="" wrap_opt=""
+    fzf_bin=$(command -v fzf 2>/dev/null || true)
+    if [ -n "$fzf_bin" ] && ! { declare -F _is_shebang_script >/dev/null 2>&1 && _is_shebang_script "$fzf_bin"; }; then
+        fzf_help=$("$fzf_bin" --help </dev/null 2>/dev/null || true)
+        wrap_opt=$(_probe_fzf_modal_wrap "$fzf_help")
+        case "$wrap_opt" in
+            --wrap=word) wrap_args=(--wrap=word) ;;
+            --wrap)      wrap_args=(--wrap) ;;
+        esac
+    fi
+
     local fzf_rc=0
     printf '%s\n' "$rendered" | fzf \
         --disabled \
         --no-info \
         --no-sort \
-        --wrap=word \
+        ${wrap_args[@]+"${wrap_args[@]}"} \
         --pointer=' ' \
         --prompt='' \
         --border-label="  ╢ $title ╟  " \

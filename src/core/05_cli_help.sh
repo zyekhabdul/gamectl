@@ -92,7 +92,7 @@ Usage:
                       Resume paused game process (cgroups v2 thaw or SIGCONT)
   gamectl toggle-pause <pid|dir|title> [--dry-run]
                       Toggle paused state of active game process
-  gamectl live <pause|resume|toggle-pause|status|attach> [args...]
+  gamectl live <pause|resume|toggle-pause|stop|kill|status|attach> [args...]
                       Live process control & optional tool bridge (scanmem/pince/ceserver)
   gamectl trainer <dir> [trainer_path] [--force] [--dry-run]
                       Launch verified trainer inside game prefix (.trainers/, snapshot & AC guarded)
