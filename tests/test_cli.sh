@@ -677,10 +677,22 @@ run_test "Target Library Resolution: Dynamically routes to candidate library pat
 test_steam_active_guardrail() {
     local t_tmp
     t_tmp=$(mktemp -d)
-    ln -s "$(command -v sleep)" "$t_tmp/steam"
-    "$t_tmp/steam" 10 &
+    printf '#!%s\n' "${BASH:-/bin/sh}" > "$t_tmp/steam"
+    cat <<'EOF' >> "$t_tmp/steam"
+sleep 10 &
+child=$!
+trap 'kill "$child" 2>/dev/null || true; exit 0' TERM INT
+wait "$child"
+EOF
+    chmod +x "$t_tmp/steam"
+    "$t_tmp/steam" </dev/null >/dev/null 2>&1 &
     local mock_pid=$!
-    sleep 0.1
+    local i=0
+    while [ "$i" -lt 40 ] && kill -0 "$mock_pid" 2>/dev/null; do
+        pgrep -x steam >/dev/null 2>&1 && break
+        sleep 0.05
+        i=$((i + 1))
+    done
     local warn_out
     warn_out=$("$GAMECTL" check-steam "Unit Test Guard" 2>&1 || true)
     kill "$mock_pid" 2>/dev/null || true
