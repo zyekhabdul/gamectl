@@ -685,6 +685,201 @@ game_controller_hud "$test_pid" "Player's 測試 $HOME" "$TEST_LOG" "$TEST_GAME"
                 proc.wait()
             os.close(master)
 
+    def _run_native_tui_pty(self, args, env, script_fn, cols=110, rows=32):
+        master, slave = pty.openpty()
+        proc = None
+        output = bytearray()
+        try:
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            proc = subprocess.Popen(
+                [str(ROOT / "bin/gamectl-tui"), *args],
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                env=env,
+                close_fds=True,
+                start_new_session=True,
+            )
+            os.close(slave)
+
+            def read_until(needle: bytes, timeout: float = 4.0) -> bytes:
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    clean = re.sub(rb"\x1b\[[0-9;]*m", b"", bytes(output))
+                    if needle in clean:
+                        return clean
+                    r, _, _ = select.select([master], [], [], 0.03)
+                    if r:
+                        try:
+                            chunk = os.read(master, 65536)
+                            if chunk:
+                                output.extend(chunk)
+                        except OSError:
+                            break
+                return re.sub(rb"\x1b\[[0-9;]*m", b"", bytes(output))
+
+            script_fn(master, output, read_until)
+            os.write(master, b"q")
+            rc = proc.wait(timeout=3.0)
+            while True:
+                r, _, _ = select.select([master], [], [], 0.05)
+                if not r:
+                    break
+                try:
+                    chunk = os.read(master, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output.extend(chunk)
+            self.assertEqual(rc, 0, bytes(output).decode(errors="replace")[-2500:])
+            return bytes(output)
+        finally:
+            if proc is not None and proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+            os.close(master)
+
+    def test_gamectl_tui_native_store_tab_search_freebies_owned_and_install(self):
+        runtime_dir = self.base / "runtime"
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        install_log = self.base / "mock_install.log"
+        mock_bin = self.base / "mock_gamectl"
+        mock_bin.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "case \"${1:-}\" in\n"
+            "  --list) exit 0 ;;\n"
+            "  search-stores)\n"
+            "    printf 'STEAM\\t367520\\tHollow Knight\\tlinux,windows\\tAVAILABLE\\tGAME\\t\\n'\n"
+            "    printf 'STEAM\\t916000\\tHollow Knight Soundtrack\\twindows\\tAVAILABLE\\tDLC\\t367520\\n'\n"
+            "    ;;\n"
+            "  epic)\n"
+            "    case \"${2:-}\" in\n"
+            "      free) printf 'ACTIVE\\tCeleste\\t2026-12-01..2026-12-08\\tceleste\\thttps://store.epicgames.com/p/celeste\\n' ;;\n"
+            "      list) printf 'EPIC\\tcodename1\\tOwned Epic Title\\twindows\\tAVAILABLE\\n' ;;\n"
+            "    esac ;;\n"
+            "  gog)\n"
+            "    case \"${2:-}\" in\n"
+            "      free) printf 'GIVEAWAY\\t1438660754\\tJotun\\twindows,linux\\thttps://www.gog.com/giveaway\\n' ;;\n"
+            "      list) printf 'GOG\\t1207658924\\tOwned GOG Title\\tlinux\\tINSTALLED\\n' ;;\n"
+            "    esac ;;\n"
+            "  download)\n"
+            f"    printf '%s\\n' \"$*\" >> {str(install_log)!r}\n"
+            "    ;;\n"
+            "esac\n"
+        )
+        mock_bin.chmod(0o755)
+        env = {k: v for k, v in self.env.items() if not k.startswith("GAMECTL_")}
+        env["GAMECTL_BIN"] = str(mock_bin)
+
+        def drive(master, output, read_until):
+            screen = read_until(b"2 Store")
+            self.assertIn(b"2 Store", screen)
+
+            # Inline search -> results render with GAME/DLC badges
+            os.write(master, b"/")
+            read_until(b"Search Store Catalog")
+            os.write(master, b"hollow\r")
+            found = read_until(b"Hollow Knight Soundtrack")
+            self.assertIn(b"Hollow Knight", found)
+            self.assertIn(b"[GAME]", found)
+            self.assertIn(b"[DLC]", found)
+
+            # Background install via 'i' spawns download and jumps to Tab 3 Downloads
+            output.clear()
+            os.write(master, b"i")
+            dl_screen = read_until(b"install for Hollow Knight [STEAM]")
+            self.assertIn(b"3 Downloads", dl_screen)
+            self.assertIn(b"install for Hollow Knight [STEAM]", dl_screen)
+            for _ in range(40):
+                if install_log.exists() and "367520" in install_log.read_text():
+                    break
+                time.sleep(0.05)
+            self.assertIn("367520 --yes", install_log.read_text())
+
+            # Return to Store, switch to Freebies and Owned tabs natively
+            output.clear()
+            os.write(master, b"2")
+            read_until(b"Store Item Details")
+            os.write(master, b"\t")
+            freebies = read_until(b"Jotun")
+            self.assertIn(b"Celeste", freebies)
+            self.assertIn(b"[FREEBIE]", freebies)
+
+            output.clear()
+            os.write(master, b"\t")
+            owned = read_until(b"Owned GOG Title")
+            self.assertIn(b"Owned Epic Title", owned)
+
+        self._run_native_tui_pty(["--tab", "store"], env, drive)
+
+    def test_gamectl_tui_native_settings_system_and_mouse_capture(self):
+        runtime_dir = self.base / "runtime"
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        (runtime_dir / "gamectl.log").write_text(
+            "[2026-12-03 10:00:00] [INFO ] [CORE] boot_ok_marker\n"
+            "[2026-12-03 10:00:01] [WARN ] [RUNNER] warn_marker_seen\n"
+            "[2026-12-03 10:00:02] [ERROR] [INJECT] err_marker_seen\n"
+        )
+        mock_bin = self.base / "mock_gamectl_sys"
+        mock_bin.write_text(
+            "#!/usr/bin/env bash\n"
+            "case \"${1:-}\" in\n"
+            "  --list) exit 0 ;;\n"
+            "  doctor) printf 'Layer 1 OK: doctor_probe_verified\\n' ;;\n"
+            "esac\n"
+        )
+        mock_bin.chmod(0o755)
+        env = {k: v for k, v in self.env.items() if not k.startswith("GAMECTL_")}
+        env["GAMECTL_BIN"] = str(mock_bin)
+
+        def drive(master, output, read_until):
+            screen = read_until(b"ONBOARDING")
+            self.assertIn(b"Setup GBE Fork Templates", screen)
+
+            # Row 5 is ToggleWrapper(GameMode): press 'j' 5 times + Enter
+            os.write(master, b"jjjjj\r")
+            wrappers_file = self.base / ".config/gamectl/wrappers"
+            for _ in range(40):
+                if wrappers_file.exists() and "gamemode=1" in wrappers_file.read_text():
+                    break
+                time.sleep(0.05)
+            self.assertIn("gamemode=1", wrappers_file.read_text())
+
+            # Press 'a' -> add custom library path natively
+            os.write(master, b"a")
+            read_until(b"Register Custom Game Library")
+            os.write(master, b"/tmp/my-games\r")
+            libs_file = self.base / ".config/gamectl/libraries"
+            for _ in range(40):
+                if libs_file.exists() and "/tmp/my-games" in libs_file.read_text():
+                    break
+                time.sleep(0.05)
+            self.assertIn("/tmp/my-games", libs_file.read_text())
+
+            # Switch to Tab 6 System: auto-tail log + level filter + Doctor sub-view
+            output.clear()
+            os.write(master, b"6")
+            logs = read_until(b"err_marker_seen")
+            self.assertIn(b"boot_ok_marker", logs)
+            output.clear()
+            os.write(master, b"ff")  # ALL -> INFO -> WARN
+            warn_screen = read_until(b"Filter: [WARN]")
+            self.assertIn(b"warn_marker_seen", warn_screen)
+            os.write(master, b"\t")  # Logs -> Doctor
+            doc_screen = read_until(b"doctor_probe_verified")
+            self.assertIn(b"doctor_probe_verified", doc_screen)
+
+            # SGR mouse left click on Tab 1 ('1 Library') -> x=6, y=2
+            output.clear()
+            os.write(master, b"\x1b[<0;6;2M\x1b[<0;6;2m")
+            lib_screen = read_until(b"Library [ALL]")
+            self.assertIn(b"Library [ALL]", lib_screen)
+
+        raw = self._run_native_tui_pty(["--tab", "settings"], env, drive)
+        self.assertIn(b"\x1b[?1000l", raw, "Expected MouseCapture disable on clean exit")
+
 
 if __name__ == "__main__":
     unittest.main()
