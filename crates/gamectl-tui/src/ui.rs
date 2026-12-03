@@ -6,18 +6,19 @@ use ratatui::widgets::{
     Block, Borders, Clear, Gauge, List, ListItem, ListState, Paragraph, Tabs, Wrap,
 };
 
-use crate::app::{ActiveTab, App, LibraryFocus, Overlay};
+use crate::app::{ActiveTab, App, InlinePrompt, LibraryFocus, Overlay};
 use crate::data::truncate_middle;
 use crate::downloads::{DownloadEngine, DownloadState};
+use crate::ui_tabs;
 
-const ACCENT: Color = Color::Rgb(189, 147, 249);
-const CYAN: Color = Color::Rgb(139, 233, 253);
-const GREEN: Color = Color::Rgb(80, 250, 123);
-const AMBER: Color = Color::Rgb(241, 250, 140);
-const RED: Color = Color::Rgb(255, 85, 85);
-const DIM: Color = Color::Rgb(110, 118, 140);
-const BORDER_DIM: Color = Color::Rgb(68, 71, 90);
-const BG_SEL: Color = Color::Rgb(40, 42, 54);
+pub(crate) const ACCENT: Color = Color::Rgb(189, 147, 249);
+pub(crate) const CYAN: Color = Color::Rgb(139, 233, 253);
+pub(crate) const GREEN: Color = Color::Rgb(80, 250, 123);
+pub(crate) const AMBER: Color = Color::Rgb(241, 250, 140);
+pub(crate) const RED: Color = Color::Rgb(255, 85, 85);
+pub(crate) const DIM: Color = Color::Rgb(110, 118, 140);
+pub(crate) const BORDER_DIM: Color = Color::Rgb(68, 71, 90);
+pub(crate) const BG_SEL: Color = Color::Rgb(40, 42, 54);
 
 pub fn render(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
@@ -38,13 +39,16 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         ])
         .split(area);
 
+    app.ui_regions.tab_bar = root[0];
     render_tab_bar(frame, app, root[0]);
 
     match app.tab {
         ActiveTab::Library => render_library(frame, app, root[1]),
+        ActiveTab::Store => ui_tabs::render_store(frame, app, root[1]),
         ActiveTab::Downloads => render_downloads(frame, app, root[1]),
         ActiveTab::LiveHud => render_live_hud(frame, app, root[1]),
-        _ => render_tab_menu(frame, app, root[1]),
+        ActiveTab::Settings => ui_tabs::render_settings(frame, app, root[1]),
+        ActiveTab::System => ui_tabs::render_system(frame, app, root[1]),
     }
 
     render_footer(frame, app, root[2]);
@@ -53,6 +57,10 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         Overlay::WhichKey => render_which_key(frame, app, area),
         Overlay::Help => render_help_modal(frame, area),
         Overlay::None => {}
+    }
+
+    if app.prompt != InlinePrompt::None {
+        render_inline_prompt(frame, app, area);
     }
 }
 
@@ -91,24 +99,26 @@ fn render_tab_bar(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(tabs, area);
 }
 
-fn render_library(frame: &mut Frame, app: &App, area: Rect) {
+fn render_library(frame: &mut Frame, app: &mut App, area: Rect) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(44), Constraint::Percentage(56)])
         .split(area);
-
-    render_game_list(frame, app, cols[0]);
 
     let right = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(10), Constraint::Min(8)])
         .split(cols[1]);
 
+    app.ui_regions.left_list = cols[0];
+    app.ui_regions.right_pane = right[1];
+
+    render_game_list(frame, app, cols[0]);
     render_game_detail(frame, app, right[0]);
     render_game_actions(frame, app, right[1]);
 }
 
-fn pane_border(focused: bool) -> Style {
+pub(crate) fn pane_border(focused: bool) -> Style {
     if focused {
         Style::default().fg(CYAN)
     } else {
@@ -347,107 +357,6 @@ fn render_game_actions(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_stateful_widget(list, area, &mut state);
 }
 
-fn render_tab_menu(frame: &mut Frame, app: &App, area: Rect) {
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
-        .split(area);
-
-    let items = app.tab_menu_items();
-    let list_items: Vec<ListItem> = items
-        .iter()
-        .map(|item| {
-            ListItem::new(Line::from(vec![
-                Span::styled(
-                    format!("[{:<9}] ", item.category),
-                    Style::default().fg(ACCENT),
-                ),
-                Span::styled(item.label, Style::default().add_modifier(Modifier::BOLD)),
-            ]))
-        })
-        .collect();
-
-    let mut state = ListState::default();
-    state.select(Some(app.selected_tab_item));
-
-    let left_block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(CYAN))
-        .title(Span::styled(
-            format!(" {} ", app.tab.title()),
-            Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-        ));
-
-    let list = List::new(list_items)
-        .block(left_block)
-        .highlight_style(Style::default().bg(BG_SEL).add_modifier(Modifier::BOLD))
-        .highlight_symbol("▶ ");
-    frame.render_stateful_widget(list, cols[0], &mut state);
-
-    let selected = items.get(app.selected_tab_item);
-    let gbe_span = if app.system.gbe_ready {
-        Span::styled("READY", Style::default().fg(GREEN))
-    } else {
-        Span::styled(
-            "PARTIAL / MISSING (Run Setup GBE)",
-            Style::default().fg(AMBER),
-        )
-    };
-
-    let mut detail_lines = vec![
-        Line::from(Span::styled(
-            selected.map(|s| s.label).unwrap_or("Overview"),
-            Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-        Line::from(selected.map(|s| s.description).unwrap_or("")),
-        Line::from(""),
-        Line::from(Span::styled(
-            "── Host Runtime Status ──────────────────────",
-            Style::default().fg(BORDER_DIM),
-        )),
-        Line::from(vec![
-            Span::styled("Host OS : ", Style::default().fg(CYAN)),
-            Span::raw(&app.system.os_name),
-        ]),
-        Line::from(vec![
-            Span::styled("Display : ", Style::default().fg(CYAN)),
-            Span::raw(&app.system.display),
-        ]),
-        Line::from(vec![
-            Span::styled("GBE Fork: ", Style::default().fg(CYAN)),
-            gbe_span,
-        ]),
-        Line::from(vec![
-            Span::styled("Active  : ", Style::default().fg(CYAN)),
-            Span::raw(&app.system.active_summary),
-        ]),
-    ];
-
-    if let Some(s) = selected {
-        detail_lines.push(Line::from(""));
-        detail_lines.push(Line::from(vec![
-            Span::styled("CLI Eq  : ", Style::default().fg(DIM)),
-            Span::styled(
-                format!("gamectl {}", s.args.join(" ")),
-                Style::default().fg(DIM),
-            ),
-        ]));
-    }
-
-    let right_block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(BORDER_DIM))
-        .title(Span::styled(
-            " Details & Runtime ",
-            Style::default().fg(ACCENT),
-        ));
-    let p = Paragraph::new(detail_lines)
-        .block(right_block)
-        .wrap(Wrap { trim: false });
-    frame.render_widget(p, cols[1]);
-}
-
 fn download_state_color(state: DownloadState) -> Color {
     match state {
         DownloadState::Running => GREEN,
@@ -460,11 +369,13 @@ fn download_state_color(state: DownloadState) -> Color {
     }
 }
 
-fn render_downloads(frame: &mut Frame, app: &App, area: Rect) {
+fn render_downloads(frame: &mut Frame, app: &mut App, area: Rect) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(44), Constraint::Percentage(56)])
         .split(area);
+    app.ui_regions.left_list = cols[0];
+    app.ui_regions.right_pane = cols[1];
 
     let list_block = Block::default()
         .borders(Borders::ALL)
@@ -694,6 +605,7 @@ fn render_live_hud(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let status_area = chunks[0];
     let log_area = chunks[1];
+    app.ui_regions.log_area = log_area;
     app.log_viewport_rows = log_area.height.saturating_sub(2).max(1) as usize;
     if app.follow_log {
         app.snap_log_to_bottom();
@@ -897,16 +809,22 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
         Span::styled(&app.status_msg, Style::default().fg(AMBER)),
     ]);
 
-    let help_text = if app.filter_active {
+    let help_text = if app.prompt != InlinePrompt::None {
+        " Type value │ Backspace Delete │ Enter Confirm │ Esc Cancel "
+    } else if app.filter_active {
         " Type to filter │ Backspace Delete │ Enter Apply │ Esc Clear Filter "
     } else if app.tab == ActiveTab::Library {
         " ↑↓/jk Move │ Enter Run/HUD │ Tab Pane │ / Filter │ t Store │ h LiveHUD │ Space Actions │ ? Help │ q Quit "
+    } else if app.tab == ActiveTab::Store {
+        " / Search │ Tab Search/Freebies/Owned │ ↑↓ Select │ i/Enter Install │ r Refresh │ 1-6 Tab │ ? Help │ q Quit "
     } else if app.tab == ActiveTab::Downloads {
         " ↑↓/jk Select │ p Pause/Resume │ x Cancel & Clean │ r Refresh │ 1-6 Tab │ ? Help │ q Quit "
     } else if app.tab == ActiveTab::LiveHud {
         " ↑↓/PgUp/PgDn Scroll │ f Follow │ p Pause │ x Stop │ K Kill │ [ ] Switch │ 1-6 Tab │ ? Help │ q Quit "
+    } else if app.tab == ActiveTab::Settings {
+        " ↑↓/jk Select │ Enter Toggle/Setup/Edit │ a Add Lib │ d Del Lib │ r Reload │ 1-6 Tab │ ? Help │ q Quit "
     } else {
-        " ↑↓/jk Move │ Enter Run │ 1-6 Switch Tab │ r Refresh │ ? Help │ q Quit "
+        " Tab Logs/Doctor │ f Level Filter │ G Follow │ ↑↓/PgUp/PgDn Scroll │ r Refresh │ 1-6 Tab │ ? Help │ q Quit "
     };
 
     let help_line = Line::from(Span::styled(
@@ -935,6 +853,37 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
             Constraint::Percentage((100 - percent_x) / 2),
         ])
         .split(vert[1])[1]
+}
+
+fn render_inline_prompt(frame: &mut Frame, app: &App, area: Rect) {
+    let popup = centered_rect(72, 22, area);
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(CYAN))
+        .title(Span::styled(
+            format!(" {} ", app.prompt.title()),
+            Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+        ));
+    let lines = vec![
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "  > ",
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{}_", app.prompt_buf),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            "  Press Enter to confirm │ Esc to cancel",
+            Style::default().fg(DIM),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
 }
 
 fn render_which_key(frame: &mut Frame, app: &App, area: Rect) {
@@ -986,10 +935,19 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
             Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
         )),
         Line::from(
-            "  1 - 6          Switch top tabs (Library, Store, Downloads, Live HUD, Settings, System)",
+            "  1 - 6 / Click  Switch top tabs (Library, Store, Downloads, Live HUD, Settings, System)",
+        ),
+        Line::from(
+            "  Tab 2 (Store)  / Search │ Tab Search/Freebies/Owned │ i/Enter Install -> Downloads",
         ),
         Line::from(
             "  Tab 3 (DL)     p Pause/Resume standalone download │ x Cancel & clean staging",
+        ),
+        Line::from(
+            "  Tab 5 (Cfg)    Enter Toggle wrapper/Setup/Persona │ a Add library │ d Delete library",
+        ),
+        Line::from(
+            "  Tab 6 (Sys)    Tab Logs/Doctor │ f Level Filter (ALL/INFO/WARN/ERROR) │ Scroll Wheel",
         ),
         Line::from("  h              Jump directly to Live Process HUD & auto-tailing log"),
         Line::from("  Tab            Toggle focus between Game List and Quick Actions"),

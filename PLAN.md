@@ -23,7 +23,7 @@
 # WORK PACKET 46: NATIVE RATATUI COCKPIT COMPLETION & FAST RUST SCANNER
 
 - **Track**: UX / Performance / Distribution Parity (WP46)
-- **Status**: IN PROGRESS [4/6 PACKETS DONE — 2 PACKETS PENDING]
+- **Status**: DONE [6/6 PACKETS DONE]
 - **Target Files**:
   - **Rust (`crates/gamectl-core/`, `crates/gamectl-tui/`)**: scanner JSON/TSV di `gamectl-core`, native tabs (`Store`, `Downloads`, `System`, `Settings`) + mouse capture di `gamectl-tui`.
   - **Bash, Packaging & CI**: `src/steam/20_discovery.sh`, `completions/gamectl.bash`, `packaging/arch/PKGBUILD`, `packaging/aur-git/PKGBUILD`, `packaging/debian/build-deb.sh`, `flake.nix`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `tests/test_cli.sh`.
@@ -51,7 +51,8 @@
 - **Definition of Done (DoD)**:
   - Download progress ter-render real-time di tab `3 Downloads` tanpa keluar ke `fzf`, terverifikasi lewat PTY & unit test parser staging/ACF.
 
-### [ ] Packet 46-3: Native Tab `2 Store` (Search, Freebies Radar, Owned Epic/GOG & Install)
+### [x] Packet 46-3: Native Tab `2 Store` (Search, Freebies Radar, Owned Epic/GOG & Install)
+- **Status**: DONE — `crates/gamectl-tui/src/store.rs` + `ui_tabs::render_store` menyediakan `[Search] [Freebies] [Owned]` async (`StoreLoaded`), badge `[INSTALLED]`/`[AVAILABLE]` & `[GAME]`/`[DLC]`/`[FREEBIE]`, serta spawner install background (`i`/`Enter`) dengan lompat otomatis ke tab `3 Downloads` tanpa `fzf`. Terverifikasi unit test `store::tests` + real-PTY `test_gamectl_tui_native_store_tab_search_freebies_owned_and_install`.
 - **Masalah**: Tab `2 Store` masih keluar dari Ratatui ke `fzf` (`search`, `store-hub`, `epic free`, `gog free`).
 - **Langkah Teknis**:
   1. Pindahkan state input pencarian + fetch async (`background thread`) untuk Steam Store API + ProtonDB, Epic/GOG Freebies (`gamectl epic free --json`, `gamectl gog free --json`), dan Owned Libraries (`gamectl epic list --json`, `gamectl gog list --json`) ke dalam tab `2 Store`.
@@ -59,7 +60,8 @@
 - **Definition of Done (DoD)**:
   - Pencarian game, cek freebies, dan trigger install berjalan penuh di dalam Ratatui tanpa fallback `fzf`.
 
-### [ ] Packet 46-4: Native Tab `5 Settings` & `6 System` (Logs Viewer, Doctor Audit & Guided Setup)
+### [x] Packet 46-4: Native Tab `5 Settings` & `6 System` (Logs Viewer, Doctor Audit & Guided Setup)
+- **Status**: DONE — `crates/gamectl-tui/src/system.rs` + `ui_tabs::{render_settings, render_system}` menghadirkan onboarding readiness banner (`GBE`/`Win Runner`/`ScreamAPI`), tombol 1-tekan setup, edit `persona`/`wrappers`/`libraries` atomik langsung di Ratatui, auto-tail `$XDG_RUNTIME_DIR/gamectl.log` + filter `ALL|INFO|WARN|ERROR`, audit `gamectl doctor` scrollable, serta `EnableMouseCapture`/`DisableMouseCapture` (klik tab `1..6`, klik baris, scroll wheel). Terverifikasi `cargo test` (`15/15` tui), `unittest 47/47`, `test_remediation.sh 68/68`, `test_cli.sh 148/148`, `check_loc_budget.sh`.
 - **Masalah**: Pemula yang melihat `GBE:PARTIAL` atau `Win Runner: MISSING` belum dipandu satu layar dengan tombol aksi langsung; viewer `logs` & `doctor` masih keluar ke terminal/fzf.
 - **Langkah Teknis**:
   1. Render `$XDG_RUNTIME_DIR/gamectl.log` secara auto-tail + filter level (`INFO`/`WARN`/`ERROR`) dan hasil `gamectl doctor` dalam panel scrollable di tab `6 System`.

@@ -3,6 +3,7 @@ use std::sync::mpsc::Sender;
 use std::thread;
 
 use crossterm::event::Event;
+use ratatui::layout::Rect;
 
 use crate::data::{
     ActionItem, ActionKind, ActiveProcess, GameEntry, SystemSummary, build_game_actions,
@@ -10,6 +11,16 @@ use crate::data::{
     resolve_gamectl_bin, run_live_command,
 };
 use crate::downloads::{DownloadTask, cancel_download, load_download_tasks, toggle_pause_download};
+use crate::store::{
+    StoreItem, StoreSubView, fetch_store_freebies, fetch_store_owned, fetch_store_search,
+    spawn_background_install,
+};
+use crate::system::{
+    HostComponents, LogLevelFilter, PersonaConfig, SettingsEntry, SystemSubView, WrapperConfig,
+    WrapperKey, add_library, config_dir, detect_host_components, home_dir, load_libraries,
+    load_persona, load_wrappers, remove_library, run_doctor_capture, runtime_log_path,
+    save_persona, save_wrappers,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
@@ -78,13 +89,33 @@ pub enum Overlay {
     Help,
 }
 
-#[derive(Debug, Clone)]
-pub struct TabMenuItem {
-    pub category: &'static str,
-    pub label: &'static str,
-    pub description: &'static str,
-    pub args: Vec<String>,
-    pub pause_after: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlinePrompt {
+    None,
+    StoreSearch,
+    PersonaName,
+    PersonaSteamId,
+    AddLibrary,
+}
+
+impl InlinePrompt {
+    pub fn title(self) -> &'static str {
+        match self {
+            InlinePrompt::None => "",
+            InlinePrompt::StoreSearch => "Search Store Catalog (Steam / GOG / Epic / Amazon)",
+            InlinePrompt::PersonaName => "Edit Global LAN Persona Name",
+            InlinePrompt::PersonaSteamId => "Edit Global SteamID64 (blank for Auto)",
+            InlinePrompt::AddLibrary => "Register Custom Game Library Path (e.g. ~/Games)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UiRegions {
+    pub tab_bar: Rect,
+    pub left_list: Rect,
+    pub right_pane: Rect,
+    pub log_area: Rect,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +136,15 @@ pub enum AppEvent {
         seq: u64,
         result: Result<Vec<GameEntry>, String>,
     },
+    StoreLoaded {
+        seq: u64,
+        subview: StoreSubView,
+        result: Result<Vec<StoreItem>, String>,
+    },
+    DoctorLoaded {
+        seq: u64,
+        lines: Vec<String>,
+    },
 }
 
 pub struct App {
@@ -115,6 +155,30 @@ pub struct App {
     pub games: Vec<GameEntry>,
     pub downloads: Vec<DownloadTask>,
     pub selected_download: usize,
+    pub store_subview: StoreSubView,
+    pub store_query: String,
+    pub store_items: Vec<StoreItem>,
+    pub selected_store: usize,
+    pub store_loading: bool,
+    pub store_error: Option<String>,
+    pub components: HostComponents,
+    pub persona: PersonaConfig,
+    pub wrappers: WrapperConfig,
+    pub libraries: Vec<String>,
+    pub selected_setting: usize,
+    pub system_subview: SystemSubView,
+    pub sys_log_lines: Vec<String>,
+    pub sys_log_offset: u64,
+    pub sys_log_scroll: usize,
+    pub sys_log_follow: bool,
+    pub sys_log_filter: LogLevelFilter,
+    pub sys_log_viewport_rows: usize,
+    pub doctor_lines: Vec<String>,
+    pub doctor_scroll: usize,
+    pub doctor_loading: bool,
+    pub prompt: InlinePrompt,
+    pub prompt_buf: String,
+    pub ui_regions: UiRegions,
     pub active_processes: Vec<ActiveProcess>,
     pub selected_process: usize,
     pub watched_log_path: String,
@@ -127,7 +191,6 @@ pub struct App {
     pub system: SystemSummary,
     pub selected_game: usize,
     pub selected_action: usize,
-    pub selected_tab_item: usize,
     pub store_filter_idx: usize,
     pub filter_active: bool,
     pub filter_query: String,
@@ -137,6 +200,8 @@ pub struct App {
     pub pending_cli: Option<PendingCli>,
     event_tx: Sender<AppEvent>,
     refresh_seq: u64,
+    store_seq: u64,
+    doctor_seq: u64,
 }
 
 impl App {
@@ -154,6 +219,37 @@ impl App {
             games: Vec::new(),
             downloads: Vec::new(),
             selected_download: 0,
+            store_subview: StoreSubView::Search,
+            store_query: String::new(),
+            store_items: Vec::new(),
+            selected_store: 0,
+            store_loading: false,
+            store_error: None,
+            components: HostComponents {
+                gbe_ready: system.gbe_ready,
+                win_runner_ready: true,
+                screamapi_ready: false,
+            },
+            persona: PersonaConfig {
+                account_name: "Player".to_string(),
+                account_steamid: String::new(),
+            },
+            wrappers: WrapperConfig::default(),
+            libraries: Vec::new(),
+            selected_setting: 0,
+            system_subview: SystemSubView::Logs,
+            sys_log_lines: Vec::new(),
+            sys_log_offset: 0,
+            sys_log_scroll: 0,
+            sys_log_follow: true,
+            sys_log_filter: LogLevelFilter::All,
+            sys_log_viewport_rows: 20,
+            doctor_lines: Vec::new(),
+            doctor_scroll: 0,
+            doctor_loading: false,
+            prompt: InlinePrompt::None,
+            prompt_buf: String::new(),
+            ui_regions: UiRegions::default(),
             active_processes,
             selected_process: 0,
             watched_log_path: String::new(),
@@ -166,7 +262,6 @@ impl App {
             system,
             selected_game: 0,
             selected_action: 0,
-            selected_tab_item: 0,
             store_filter_idx: 0,
             filter_active: false,
             filter_query: String::new(),
@@ -176,6 +271,8 @@ impl App {
             pending_cli: None,
             event_tx,
             refresh_seq: 0,
+            store_seq: 0,
+            doctor_seq: 0,
         }
     }
 
@@ -186,6 +283,7 @@ impl App {
             load_system_summary(),
             event_tx,
         );
+        app.reload_settings();
         app.tick_live_hud();
         app.refresh();
         app
@@ -488,11 +586,376 @@ impl App {
         } else if self.selected_action >= alen {
             self.selected_action = alen - 1;
         }
-        let tlen = self.tab_menu_items().len();
-        if tlen == 0 {
-            self.selected_tab_item = 0;
-        } else if self.selected_tab_item >= tlen {
-            self.selected_tab_item = tlen - 1;
+        let slen = self.settings_entries().len();
+        if slen == 0 {
+            self.selected_setting = 0;
+        } else if self.selected_setting >= slen {
+            self.selected_setting = slen - 1;
+        }
+        if self.selected_store >= self.store_items.len() {
+            self.selected_store = self.store_items.len().saturating_sub(1);
+        }
+    }
+
+    pub fn switch_store_subview(&mut self, sub: StoreSubView) {
+        self.store_subview = sub;
+        self.selected_store = 0;
+        self.store_error = None;
+        match sub {
+            StoreSubView::Search => {
+                if !self.store_query.trim().is_empty() {
+                    self.trigger_store_fetch();
+                } else {
+                    self.store_items.clear();
+                    self.status_msg = "Press [/] to enter Store search query".to_string();
+                }
+            }
+            StoreSubView::Freebies | StoreSubView::Owned => {
+                self.trigger_store_fetch();
+            }
+        }
+    }
+
+    pub fn trigger_store_fetch(&mut self) {
+        let subview = self.store_subview;
+        let query = self.store_query.clone();
+        if subview == StoreSubView::Search && query.trim().is_empty() {
+            self.store_items.clear();
+            self.store_loading = false;
+            return;
+        }
+        self.store_loading = true;
+        self.store_error = None;
+        self.store_seq = self.store_seq.wrapping_add(1);
+        let seq = self.store_seq;
+        let tx = self.event_tx.clone();
+        let bin = self.gamectl_bin.clone();
+        self.status_msg = match subview {
+            StoreSubView::Search => format!("Searching stores for '{query}'..."),
+            StoreSubView::Freebies => "Fetching Epic & GOG weekly freebies...".to_string(),
+            StoreSubView::Owned => "Loading owned Epic & GOG catalog...".to_string(),
+        };
+        thread::spawn(move || {
+            let result = match subview {
+                StoreSubView::Search => fetch_store_search(&bin, &query),
+                StoreSubView::Freebies => fetch_store_freebies(&bin),
+                StoreSubView::Owned => fetch_store_owned(&bin),
+            };
+            let _ = tx.send(AppEvent::StoreLoaded {
+                seq,
+                subview,
+                result,
+            });
+        });
+    }
+
+    pub fn apply_store_loaded(
+        &mut self,
+        seq: u64,
+        subview: StoreSubView,
+        result: Result<Vec<StoreItem>, String>,
+    ) -> bool {
+        if seq != self.store_seq || subview != self.store_subview {
+            return false;
+        }
+        self.store_loading = false;
+        match result {
+            Ok(items) => {
+                self.store_items = items;
+                self.store_error = None;
+                self.selected_store = 0;
+                self.status_msg = format!(
+                    "Store [{}]: {} entries",
+                    subview.label(),
+                    self.store_items.len()
+                );
+            }
+            Err(err) => {
+                self.store_items.clear();
+                self.store_error = Some(err.clone());
+                self.status_msg = err;
+            }
+        }
+        true
+    }
+
+    pub fn current_store_item(&self) -> Option<&StoreItem> {
+        self.store_items.get(self.selected_store)
+    }
+
+    pub fn install_selected_store_item(&mut self) {
+        let Some(item) = self.store_items.get(self.selected_store).cloned() else {
+            self.status_msg = "No store item selected".to_string();
+            return;
+        };
+        match spawn_background_install(&self.gamectl_bin, &item) {
+            Ok(msg) => {
+                self.switch_tab(ActiveTab::Downloads);
+                self.status_msg = msg;
+            }
+            Err(err) => {
+                self.status_msg = err;
+            }
+        }
+    }
+
+    pub fn reload_settings(&mut self) {
+        let home = home_dir();
+        let cfg = config_dir();
+        self.components = detect_host_components(&home);
+        self.system.gbe_ready = self.components.gbe_ready;
+        self.persona = load_persona(&cfg.join("persona"));
+        self.wrappers = load_wrappers(&cfg.join("wrappers"));
+        self.libraries = load_libraries(&cfg.join("libraries"));
+        self.clamp_selection();
+    }
+
+    pub fn settings_entries(&self) -> Vec<SettingsEntry> {
+        let mut entries = vec![
+            SettingsEntry::InstallGeProton,
+            SettingsEntry::SetupGbe,
+            SettingsEntry::SetupScreamApi,
+            SettingsEntry::EditPersonaName,
+            SettingsEntry::EditPersonaSteamId,
+            SettingsEntry::ToggleWrapper(WrapperKey::GameMode),
+            SettingsEntry::ToggleWrapper(WrapperKey::MangoHud),
+            SettingsEntry::ToggleWrapper(WrapperKey::Gamescope),
+            SettingsEntry::ToggleWrapper(WrapperKey::Fsr),
+            SettingsEntry::ToggleWrapper(WrapperKey::MesaGlThread),
+            SettingsEntry::ToggleWrapper(WrapperKey::Prime),
+            SettingsEntry::ToggleWrapper(WrapperKey::Sandbox),
+            SettingsEntry::ToggleWrapper(WrapperKey::SystemdScope),
+            SettingsEntry::AddLibraryPath,
+        ];
+        for i in 0..self.libraries.len() {
+            entries.push(SettingsEntry::RemoveLibraryPath(i));
+        }
+        entries
+    }
+
+    pub fn open_inline_prompt(&mut self, kind: InlinePrompt, initial: String) {
+        self.prompt = kind;
+        self.prompt_buf = initial;
+    }
+
+    pub fn activate_selected_setting(&mut self) {
+        let entries = self.settings_entries();
+        let Some(entry) = entries.get(self.selected_setting).cloned() else {
+            return;
+        };
+        let cfg = config_dir();
+        match entry {
+            SettingsEntry::InstallGeProton => {
+                self.pending_cli = Some(PendingCli {
+                    title: "Install Latest GE-Proton".to_string(),
+                    args: vec!["proton-install".into(), "latest".into()],
+                    pause_after: true,
+                    env_isolated: false,
+                    open_live_hud_after: false,
+                    target_dir: None,
+                });
+            }
+            SettingsEntry::SetupGbe => {
+                self.pending_cli = Some(PendingCli {
+                    title: "Setup GBE Fork Templates".to_string(),
+                    args: vec!["setup-gbe".into()],
+                    pause_after: true,
+                    env_isolated: false,
+                    open_live_hud_after: false,
+                    target_dir: None,
+                });
+            }
+            SettingsEntry::SetupScreamApi => {
+                self.pending_cli = Some(PendingCli {
+                    title: "Setup ScreamAPI Templates".to_string(),
+                    args: vec!["setup-screamapi".into()],
+                    pause_after: true,
+                    env_isolated: false,
+                    open_live_hud_after: false,
+                    target_dir: None,
+                });
+            }
+            SettingsEntry::EditPersonaName => {
+                self.open_inline_prompt(
+                    InlinePrompt::PersonaName,
+                    self.persona.account_name.clone(),
+                );
+            }
+            SettingsEntry::EditPersonaSteamId => {
+                self.open_inline_prompt(
+                    InlinePrompt::PersonaSteamId,
+                    self.persona.account_steamid.clone(),
+                );
+            }
+            SettingsEntry::ToggleWrapper(key) => {
+                let on = key.toggle(&mut self.wrappers);
+                match save_wrappers(&cfg.join("wrappers"), &self.wrappers) {
+                    Ok(()) => {
+                        self.status_msg =
+                            format!("{} -> {}", key.label(), if on { "ON" } else { "OFF" });
+                    }
+                    Err(err) => {
+                        let _ = key.toggle(&mut self.wrappers);
+                        self.status_msg = err;
+                    }
+                }
+            }
+            SettingsEntry::AddLibraryPath => {
+                self.open_inline_prompt(InlinePrompt::AddLibrary, String::new());
+            }
+            SettingsEntry::RemoveLibraryPath(idx) => {
+                match remove_library(&cfg.join("libraries"), idx) {
+                    Ok(removed) => {
+                        self.libraries = load_libraries(&cfg.join("libraries"));
+                        self.clamp_selection();
+                        self.status_msg = format!("Removed library path: {removed}");
+                        self.refresh();
+                    }
+                    Err(err) => {
+                        self.status_msg = err;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn delete_selected_library(&mut self) {
+        let entries = self.settings_entries();
+        if let Some(SettingsEntry::RemoveLibraryPath(idx)) = entries.get(self.selected_setting) {
+            match remove_library(&config_dir().join("libraries"), *idx) {
+                Ok(removed) => {
+                    self.libraries = load_libraries(&config_dir().join("libraries"));
+                    self.clamp_selection();
+                    self.status_msg = format!("Removed library path: {removed}");
+                    self.refresh();
+                }
+                Err(err) => self.status_msg = err,
+            }
+        }
+    }
+
+    pub fn commit_inline_prompt(&mut self) {
+        let kind = self.prompt;
+        let value = self.prompt_buf.trim().to_string();
+        self.prompt = InlinePrompt::None;
+        self.prompt_buf.clear();
+        let cfg = config_dir();
+
+        match kind {
+            InlinePrompt::None => {}
+            InlinePrompt::StoreSearch => {
+                self.store_query = value;
+                self.switch_store_subview(StoreSubView::Search);
+            }
+            InlinePrompt::PersonaName => {
+                if value.is_empty() {
+                    self.status_msg = "Persona name cannot be empty".to_string();
+                    return;
+                }
+                self.persona.account_name = value.clone();
+                match save_persona(&cfg.join("persona"), &self.persona) {
+                    Ok(()) => self.status_msg = format!("Saved LAN persona name: {value}"),
+                    Err(err) => self.status_msg = err,
+                }
+            }
+            InlinePrompt::PersonaSteamId => {
+                self.persona.account_steamid = value.clone();
+                match save_persona(&cfg.join("persona"), &self.persona) {
+                    Ok(()) => {
+                        let shown = if value.is_empty() { "Auto" } else { &value };
+                        self.status_msg = format!("Saved SteamID64: {shown}");
+                    }
+                    Err(err) => self.status_msg = err,
+                }
+            }
+            InlinePrompt::AddLibrary => {
+                let home = home_dir().to_string_lossy().into_owned();
+                match add_library(&cfg.join("libraries"), &home, &value) {
+                    Ok(added) => {
+                        self.libraries = load_libraries(&cfg.join("libraries"));
+                        self.clamp_selection();
+                        self.status_msg = format!("Added library path: {added}");
+                        self.refresh();
+                    }
+                    Err(err) => self.status_msg = err,
+                }
+            }
+        }
+    }
+
+    pub fn tick_system_logs(&mut self) {
+        let path = runtime_log_path();
+        let path_str = path.to_string_lossy();
+        if read_log_tail_incremental(
+            &path_str,
+            &mut self.sys_log_offset,
+            &mut self.sys_log_lines,
+            2000,
+        ) && self.sys_log_follow
+        {
+            self.snap_system_log_to_bottom();
+        }
+    }
+
+    pub fn filtered_system_logs(&self) -> Vec<&String> {
+        self.sys_log_lines
+            .iter()
+            .filter(|l| self.sys_log_filter.matches(l))
+            .collect()
+    }
+
+    pub fn snap_system_log_to_bottom(&mut self) {
+        let total = self.filtered_system_logs().len();
+        self.sys_log_scroll = total.saturating_sub(self.sys_log_viewport_rows.max(1));
+    }
+
+    pub fn cycle_log_filter(&mut self) {
+        self.sys_log_filter = self.sys_log_filter.next();
+        if self.sys_log_follow {
+            self.snap_system_log_to_bottom();
+        } else {
+            self.sys_log_scroll = 0;
+        }
+        self.status_msg = format!("System Log Filter: {}", self.sys_log_filter.label());
+    }
+
+    pub fn trigger_doctor_audit(&mut self) {
+        self.doctor_loading = true;
+        self.doctor_scroll = 0;
+        self.doctor_seq = self.doctor_seq.wrapping_add(1);
+        let seq = self.doctor_seq;
+        let tx = self.event_tx.clone();
+        let bin = self.gamectl_bin.clone();
+        self.status_msg = "Running 7-layer gamectl doctor diagnostics...".to_string();
+        thread::spawn(move || {
+            let lines = match run_doctor_capture(&bin) {
+                Ok(l) => l,
+                Err(e) => vec![format!("[ERROR] {e}")],
+            };
+            let _ = tx.send(AppEvent::DoctorLoaded { seq, lines });
+        });
+    }
+
+    pub fn apply_doctor_loaded(&mut self, seq: u64, lines: Vec<String>) -> bool {
+        if seq != self.doctor_seq {
+            return false;
+        }
+        self.doctor_loading = false;
+        self.doctor_lines = lines;
+        self.doctor_scroll = 0;
+        self.status_msg = format!("Doctor audit complete ({} lines)", self.doctor_lines.len());
+        true
+    }
+
+    pub fn toggle_system_subview(&mut self) {
+        self.system_subview = self.system_subview.toggle();
+        match self.system_subview {
+            SystemSubView::Logs => self.tick_system_logs(),
+            SystemSubView::Doctor => {
+                if self.doctor_lines.is_empty() && !self.doctor_loading {
+                    self.trigger_doctor_audit();
+                }
+            }
         }
     }
 
@@ -511,6 +974,11 @@ impl App {
                     }
                 }
             },
+            ActiveTab::Store => {
+                if self.selected_store > 0 {
+                    self.selected_store -= 1;
+                }
+            }
             ActiveTab::Downloads => {
                 if self.selected_download > 0 {
                     self.selected_download -= 1;
@@ -520,11 +988,20 @@ impl App {
                 self.follow_log = false;
                 self.log_scroll = self.log_scroll.saturating_sub(1);
             }
-            _ => {
-                if self.selected_tab_item > 0 {
-                    self.selected_tab_item -= 1;
+            ActiveTab::Settings => {
+                if self.selected_setting > 0 {
+                    self.selected_setting -= 1;
                 }
             }
+            ActiveTab::System => match self.system_subview {
+                SystemSubView::Logs => {
+                    self.sys_log_follow = false;
+                    self.sys_log_scroll = self.sys_log_scroll.saturating_sub(1);
+                }
+                SystemSubView::Doctor => {
+                    self.doctor_scroll = self.doctor_scroll.saturating_sub(1);
+                }
+            },
         }
     }
 
@@ -545,6 +1022,11 @@ impl App {
                     }
                 }
             },
+            ActiveTab::Store => {
+                if self.selected_store + 1 < self.store_items.len() {
+                    self.selected_store += 1;
+                }
+            }
             ActiveTab::Downloads => {
                 if self.selected_download + 1 < self.downloads.len() {
                     self.selected_download += 1;
@@ -562,42 +1044,225 @@ impl App {
                     self.follow_log = true;
                 }
             }
+            ActiveTab::Settings => {
+                let len = self.settings_entries().len();
+                if self.selected_setting + 1 < len {
+                    self.selected_setting += 1;
+                }
+            }
+            ActiveTab::System => match self.system_subview {
+                SystemSubView::Logs => {
+                    let max_top = self
+                        .filtered_system_logs()
+                        .len()
+                        .saturating_sub(self.sys_log_viewport_rows.max(1));
+                    if self.sys_log_scroll < max_top {
+                        self.sys_log_scroll += 1;
+                    }
+                    if self.sys_log_scroll >= max_top {
+                        self.sys_log_follow = true;
+                    }
+                }
+                SystemSubView::Doctor => {
+                    let max_top = self
+                        .doctor_lines
+                        .len()
+                        .saturating_sub(self.sys_log_viewport_rows.max(1));
+                    if self.doctor_scroll < max_top {
+                        self.doctor_scroll += 1;
+                    }
+                }
+            },
+        }
+    }
+
+    pub fn page_log(&mut self, up: bool) {
+        match self.tab {
+            ActiveTab::LiveHud => {
+                let step = self.log_viewport_rows.saturating_sub(2).max(5);
+                if up {
+                    self.follow_log = false;
+                    self.log_scroll = self.log_scroll.saturating_sub(step);
+                } else {
+                    let max_top = self
+                        .log_lines
+                        .len()
+                        .saturating_sub(self.log_viewport_rows.max(1));
+                    self.log_scroll = (self.log_scroll + step).min(max_top);
+                    if self.log_scroll >= max_top {
+                        self.follow_log = true;
+                    }
+                }
+            }
+            ActiveTab::System => {
+                let step = self.sys_log_viewport_rows.saturating_sub(2).max(5);
+                match self.system_subview {
+                    SystemSubView::Logs => {
+                        if up {
+                            self.sys_log_follow = false;
+                            self.sys_log_scroll = self.sys_log_scroll.saturating_sub(step);
+                        } else {
+                            let max_top = self
+                                .filtered_system_logs()
+                                .len()
+                                .saturating_sub(self.sys_log_viewport_rows.max(1));
+                            self.sys_log_scroll = (self.sys_log_scroll + step).min(max_top);
+                            if self.sys_log_scroll >= max_top {
+                                self.sys_log_follow = true;
+                            }
+                        }
+                    }
+                    SystemSubView::Doctor => {
+                        if up {
+                            self.doctor_scroll = self.doctor_scroll.saturating_sub(step);
+                        } else {
+                            let max_top = self
+                                .doctor_lines
+                                .len()
+                                .saturating_sub(self.sys_log_viewport_rows.max(1));
+                            self.doctor_scroll = (self.doctor_scroll + step).min(max_top);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn handle_mouse_scroll(&mut self, up: bool) {
+        match self.tab {
+            ActiveTab::LiveHud | ActiveTab::System => {
+                for _ in 0..3 {
+                    if up {
+                        self.move_up();
+                    } else {
+                        self.move_down();
+                    }
+                }
+            }
             _ => {
-                let len = self.tab_menu_items().len();
-                if self.selected_tab_item + 1 < len {
-                    self.selected_tab_item += 1;
+                if up {
+                    self.move_up();
+                } else {
+                    self.move_down();
                 }
             }
         }
     }
 
-    pub fn page_log(&mut self, up: bool) {
-        if self.tab != ActiveTab::LiveHud {
-            return;
+    pub fn handle_mouse_click(&mut self, col: u16, row: u16) -> bool {
+        let tb = self.ui_regions.tab_bar;
+        if tb.width > 2
+            && col >= tb.x
+            && col < tb.x + tb.width
+            && row >= tb.y
+            && row < tb.y + tb.height
+        {
+            let mut cursor = tb.x.saturating_add(1);
+            for (idx, t) in ActiveTab::ALL.iter().enumerate() {
+                let width = t.title().len() as u16 + 2;
+                let end = if idx + 1 < ActiveTab::ALL.len() {
+                    cursor + width + 2
+                } else {
+                    cursor + width
+                };
+                if col < end {
+                    self.switch_tab(*t);
+                    return true;
+                }
+                cursor += width + 3;
+            }
+            return false;
         }
-        let step = self.log_viewport_rows.saturating_sub(2).max(5);
-        if up {
-            self.follow_log = false;
-            self.log_scroll = self.log_scroll.saturating_sub(step);
-        } else {
-            let max_top = self
-                .log_lines
-                .len()
-                .saturating_sub(self.log_viewport_rows.max(1));
-            self.log_scroll = (self.log_scroll + step).min(max_top);
-            if self.log_scroll >= max_top {
-                self.follow_log = true;
+
+        let left = self.ui_regions.left_list;
+        if left.width > 2
+            && left.height > 2
+            && col > left.x
+            && col + 1 < left.x + left.width
+            && row > left.y
+            && row + 1 < left.y + left.height
+        {
+            let row_idx = (row - left.y - 1) as usize;
+            match self.tab {
+                ActiveTab::Library => {
+                    self.focus = LibraryFocus::GameList;
+                    let len = self.filtered_games().len();
+                    if row_idx < len {
+                        self.selected_game = row_idx;
+                        self.selected_action = 0;
+                    }
+                    return true;
+                }
+                ActiveTab::Store => {
+                    if row_idx < self.store_items.len() {
+                        self.selected_store = row_idx;
+                    }
+                    return true;
+                }
+                ActiveTab::Downloads => {
+                    if row_idx < self.downloads.len() {
+                        self.selected_download = row_idx;
+                    }
+                    return true;
+                }
+                ActiveTab::Settings => {
+                    let len = self.settings_entries().len();
+                    if row_idx < len {
+                        self.selected_setting = row_idx;
+                    }
+                    return true;
+                }
+                _ => {}
             }
         }
+
+        let right = self.ui_regions.right_pane;
+        if right.width > 2
+            && right.height > 2
+            && col > right.x
+            && col + 1 < right.x + right.width
+            && row > right.y
+            && row + 1 < right.y + right.height
+            && self.tab == ActiveTab::Library
+        {
+            self.focus = LibraryFocus::Actions;
+            let row_idx = (row - right.y - 1) as usize;
+            let len = self.current_actions().len();
+            if row_idx < len {
+                self.selected_action = row_idx;
+            }
+            return true;
+        }
+
+        false
     }
 
     pub fn switch_tab(&mut self, tab: ActiveTab) {
         self.tab = tab;
-        self.selected_tab_item = 0;
         self.filter_active = false;
         self.overlay = Overlay::None;
-        if tab == ActiveTab::Downloads {
-            self.tick_downloads();
+        self.prompt = InlinePrompt::None;
+        match tab {
+            ActiveTab::Downloads => self.tick_downloads(),
+            ActiveTab::Settings => self.reload_settings(),
+            ActiveTab::System => {
+                self.tick_system_logs();
+                if self.system_subview == SystemSubView::Doctor
+                    && self.doctor_lines.is_empty()
+                    && !self.doctor_loading
+                {
+                    self.trigger_doctor_audit();
+                }
+            }
+            ActiveTab::Store
+                if self.store_items.is_empty()
+                    && !self.store_loading
+                    && self.store_subview != StoreSubView::Search =>
+            {
+                self.trigger_store_fetch();
+            }
+            _ => {}
         }
     }
 
@@ -721,131 +1386,6 @@ impl App {
             target_dir,
         });
     }
-
-    pub fn trigger_selected_tab_item(&mut self) {
-        let items = self.tab_menu_items();
-        let Some(item) = items.get(self.selected_tab_item) else {
-            return;
-        };
-        self.pending_cli = Some(PendingCli {
-            title: item.label.to_string(),
-            args: item.args.clone(),
-            pause_after: item.pause_after,
-            env_isolated: false,
-            open_live_hud_after: false,
-            target_dir: None,
-        });
-    }
-
-    pub fn tab_menu_items(&self) -> Vec<TabMenuItem> {
-        match self.tab {
-            ActiveTab::Library | ActiveTab::Downloads | ActiveTab::LiveHud => Vec::new(),
-            ActiveTab::Store => vec![
-                TabMenuItem {
-                    category: "SEARCH",
-                    label: "Search Steam Catalog & Install",
-                    description: "Search Steam Store API + ProtonDB & download standalone",
-                    args: vec!["search".into()],
-                    pause_after: false,
-                },
-                TabMenuItem {
-                    category: "STORE HUB",
-                    label: "Multi-Store Hub (Epic / GOG / Amazon)",
-                    description: "Browse owned Epic/GOG libraries, login & cross-store search",
-                    args: vec!["store-hub".into()],
-                    pause_after: false,
-                },
-                TabMenuItem {
-                    category: "FREEBIES",
-                    label: "Epic Weekly Free Games",
-                    description: "Check active & upcoming Epic Games Store free promotions",
-                    args: vec!["epic".into(), "free".into()],
-                    pause_after: true,
-                },
-                TabMenuItem {
-                    category: "FREEBIES",
-                    label: "GOG Giveaways & Free Catalog",
-                    description: "List free GOG games & claimable giveaways",
-                    args: vec!["gog".into(), "free".into()],
-                    pause_after: true,
-                },
-                TabMenuItem {
-                    category: "AUTH",
-                    label: "Check All Store Auth Status",
-                    description: "Verify Epic, GOG, Amazon & LuaTools session status",
-                    args: vec!["auth".into(), "status".into()],
-                    pause_after: true,
-                },
-            ],
-            ActiveTab::Settings => vec![
-                TabMenuItem {
-                    category: "CONFIG",
-                    label: "Global Settings (Persona, Wrappers, Libraries)",
-                    description: "Configure default LAN persona, wrappers, paths & API keys",
-                    args: vec!["config".into()],
-                    pause_after: false,
-                },
-                TabMenuItem {
-                    category: "RUNNER",
-                    label: "List Installed Proton Runners",
-                    description: "Inspect GE-Proton & Wine runners detected on host",
-                    args: vec!["proton-list".into()],
-                    pause_after: true,
-                },
-                TabMenuItem {
-                    category: "RUNNER",
-                    label: "Install Latest GE-Proton",
-                    description: "Download & install latest GE-Proton compatibility runner",
-                    args: vec!["proton-install".into(), "latest".into()],
-                    pause_after: true,
-                },
-                TabMenuItem {
-                    category: "TEMPLATES",
-                    label: "Setup GBE Fork Templates",
-                    description: "Install/update Goldberg Steam Emulator Linux & Windows libs",
-                    args: vec!["setup-gbe".into()],
-                    pause_after: true,
-                },
-                TabMenuItem {
-                    category: "TEMPLATES",
-                    label: "Setup Native Runtime / ScreamAPI",
-                    description: "Install Epic ScreamAPI entitlement templates",
-                    args: vec!["setup-screamapi".into()],
-                    pause_after: true,
-                },
-            ],
-            ActiveTab::System => vec![
-                TabMenuItem {
-                    category: "AUDIT",
-                    label: "System Diagnostics (Doctor)",
-                    description: "Audit 7-layer dependencies, runners, GBE & GPU health",
-                    args: vec!["doctor".into()],
-                    pause_after: true,
-                },
-                TabMenuItem {
-                    category: "LOGS",
-                    label: "Activity & Runtime Logs",
-                    description: "Browse operational logs & runner error traces",
-                    args: vec!["logs".into()],
-                    pause_after: false,
-                },
-                TabMenuItem {
-                    category: "LAN MESH",
-                    label: "List Discovered LAN Peers",
-                    description: "Show local companion hosts & P2P mesh peers",
-                    args: vec!["peers".into(), "list".into()],
-                    pause_after: true,
-                },
-                TabMenuItem {
-                    category: "BRIDGE",
-                    label: "Steam ACF Adoption & Asset Manager (Optional)",
-                    description: "Optional Steam Client compatibility bridge",
-                    args: vec!["unlock".into()],
-                    pause_after: false,
-                },
-            ],
-        }
-    }
 }
 
 #[cfg(test)]
@@ -879,16 +1419,52 @@ mod tests {
         );
         app.refresh_seq = 2;
 
-        // Stale sequence must be ignored without clearing loading state
         assert!(!app.apply_games_loaded(1, Ok(vec![sample_game("OldTitle")])));
         assert!(app.loading);
         assert!(app.games.is_empty());
 
-        // Matching sequence applies result and clears loading
         assert!(app.apply_games_loaded(2, Ok(vec![sample_game("FreshTitle")])));
         assert!(!app.loading);
         assert_eq!(app.games.len(), 1);
         assert_eq!(app.games[0].title, "FreshTitle");
         assert_eq!(app.status_msg, "1 titles loaded");
+    }
+
+    #[test]
+    fn mouse_click_switches_tabs_and_selects_rows_and_scrolls() {
+        let (tx, _rx) = mpsc::channel();
+        let mut app = App::base_state(
+            PathBuf::from("gamectl"),
+            Vec::new(),
+            SystemSummary::default(),
+            tx,
+        );
+        app.games = vec![
+            sample_game("Alpha"),
+            sample_game("Beta"),
+            sample_game("Gamma"),
+        ];
+        app.ui_regions = UiRegions {
+            tab_bar: Rect::new(0, 0, 100, 3),
+            left_list: Rect::new(0, 3, 44, 20),
+            right_pane: Rect::new(44, 13, 56, 10),
+            log_area: Rect::default(),
+        };
+
+        // Click on left list row 1 (y=5 inside bordered rect at y=3) -> selects "Beta"
+        assert!(app.handle_mouse_click(5, 5));
+        assert_eq!(app.selected_game, 1);
+
+        // Scroll down moves selection to "Gamma", scroll up returns to "Beta"
+        app.handle_mouse_scroll(false);
+        assert_eq!(app.selected_game, 2);
+        app.handle_mouse_scroll(true);
+        assert_eq!(app.selected_game, 1);
+
+        // Click tab bar around x=16, y=1 -> "2 Store", x=5, y=1 -> "1 Library"
+        assert!(app.handle_mouse_click(16, 1));
+        assert_eq!(app.tab, ActiveTab::Store);
+        assert!(app.handle_mouse_click(5, 1));
+        assert_eq!(app.tab, ActiveTab::Library);
     }
 }
