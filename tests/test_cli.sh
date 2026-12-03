@@ -2526,6 +2526,13 @@ test_shell_completion_contract() {
     echo "$live_subcmds" | grep -q "stop" || return 1
     echo "$live_subcmds" | grep -q "kill" || return 1
 
+    # Verify CLI --help parity with completions for live subcommands & TUI flags
+    local help_out
+    help_out=$("$GAMECTL" --help 2>&1) || return 1
+    echo "$help_out" | grep -Fq "gamectl live <pause|resume|toggle-pause|stop|kill|status|attach>" || return 1
+    echo "$help_out" | grep -Fq -- "--legacy-tui" || return 1
+    echo "$help_out" | grep -Fq "store-hub" || return 1
+
     return 0
 }
 run_test "Shell Completion Synchronization (Chunk 5): Full subcommand & option completion contract" test_shell_completion_contract

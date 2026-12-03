@@ -1626,6 +1626,66 @@ assert "Line Gamma" in text, f"missing Line Gamma in {text!r}"
 assert "\\n" not in text, f"literal \\n leaked in {text!r}"
 PY
 
+        # 2b. Capability probing matrix via _probe_fzf_modal_wrap & single-invocation shebang stub guard
+        local wrap_word wrap_char wrap_none
+        wrap_word=$(_probe_fzf_modal_wrap "$(printf '  --wrap[=MODE]            Enable line wrap (char|word)\n')")
+        [ "$wrap_word" = "--wrap=word" ] || exit 1
+        wrap_char=$(_probe_fzf_modal_wrap "$(printf '  --wrap                   Enable line wrap\n')")
+        [ "$wrap_char" = "--wrap" ] || exit 1
+        wrap_none=$(_probe_fzf_modal_wrap "$(printf '  --reverse                Reverse layout\n')")
+        [ -z "$wrap_none" ] || exit 1
+
+        mkdir -p "$t_dir/fzf_stub_bin"
+        cat <<'EOF_FZF' > "$t_dir/fzf_stub_bin/fzf"
+#!/usr/bin/env bash
+count=0
+[ -f "${FZF_COUNT_FILE:?}" ] && count=$(<"$FZF_COUNT_FILE")
+printf '%s' "$((count + 1))" > "$FZF_COUNT_FILE"
+cat >/dev/null 2>&1 || true
+exit 2
+EOF_FZF
+        chmod +x "$t_dir/fzf_stub_bin/fzf"
+        python3 - "$REPO_ROOT" "$t_dir/runtime" "$t_dir/fzf_stub_bin" "$t_dir" <<'PY_WRAP' || exit 1
+import errno, os, pty, select, signal, sys, time
+
+repo_root, runtime_dir, stub_bin, work_dir = sys.argv[1:5]
+count_file = os.path.join(work_dir, "fzf_stub_count.txt")
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ["XDG_RUNTIME_DIR"] = runtime_dir
+    os.environ["PATH"] = f"{stub_bin}:{os.environ.get('PATH', '')}"
+    os.environ["TERM"] = "xterm-256color"
+    os.environ["FZF_COUNT_FILE"] = count_file
+    os.execvp("bash", [
+        "bash", "-c",
+        'source "$1/src/core/00_header.sh"; source "$1/src/core/10_utils.sh"; '
+        'tui_modal_notice "WrapProbe" "Testing shebang single invocation"',
+        "_", repo_root,
+    ])
+status = None
+try:
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if select.select([fd], [], [], 0.05)[0]:
+            try:
+                os.read(fd, 65536)
+            except OSError as err:
+                if err.errno != errno.EIO:
+                    raise
+        done, status_now = os.waitpid(pid, os.WNOHANG)
+        if done:
+            status = status_now
+            break
+finally:
+    if status is None:
+        os.killpg(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    os.close(fd)
+assert status is not None and os.waitstatus_to_exitcode(status) == 2, f"expected rc=2, got status={status}"
+with open(count_file, "r", encoding="utf-8") as fh:
+    assert fh.read().strip() == "1", "stub fzf must be invoked exactly once (no --help consumption)"
+PY_WRAP
+
         # 3. tui_run_engine 3-tier error capture (stderr -> stdout fallback -> silent sentinel)
         local captured_msg=""
         tui_modal_notice() { captured_msg="$2"; return 0; }
