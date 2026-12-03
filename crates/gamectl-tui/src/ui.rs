@@ -2,15 +2,19 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap};
+use ratatui::widgets::{
+    Block, Borders, Clear, Gauge, List, ListItem, ListState, Paragraph, Tabs, Wrap,
+};
 
 use crate::app::{ActiveTab, App, LibraryFocus, Overlay};
 use crate::data::truncate_middle;
+use crate::downloads::{DownloadEngine, DownloadState};
 
 const ACCENT: Color = Color::Rgb(189, 147, 249);
 const CYAN: Color = Color::Rgb(139, 233, 253);
 const GREEN: Color = Color::Rgb(80, 250, 123);
 const AMBER: Color = Color::Rgb(241, 250, 140);
+const RED: Color = Color::Rgb(255, 85, 85);
 const DIM: Color = Color::Rgb(110, 118, 140);
 const BORDER_DIM: Color = Color::Rgb(68, 71, 90);
 const BG_SEL: Color = Color::Rgb(40, 42, 54);
@@ -38,6 +42,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 
     match app.tab {
         ActiveTab::Library => render_library(frame, app, root[1]),
+        ActiveTab::Downloads => render_downloads(frame, app, root[1]),
         ActiveTab::LiveHud => render_live_hud(frame, app, root[1]),
         _ => render_tab_menu(frame, app, root[1]),
     }
@@ -443,6 +448,244 @@ fn render_tab_menu(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(p, cols[1]);
 }
 
+fn download_state_color(state: DownloadState) -> Color {
+    match state {
+        DownloadState::Running => GREEN,
+        DownloadState::Starting => CYAN,
+        DownloadState::Paused => ACCENT,
+        DownloadState::Stalled | DownloadState::UpdatePending => AMBER,
+        DownloadState::Completed => GREEN,
+        DownloadState::Failed => RED,
+        DownloadState::OfflineQueue => DIM,
+    }
+}
+
+fn render_downloads(frame: &mut Frame, app: &App, area: Rect) {
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(44), Constraint::Percentage(56)])
+        .split(area);
+
+    let list_block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(CYAN))
+        .title(Span::styled(
+            format!(
+                " 3 Downloads ({}) │ p Pause │ x Cancel ",
+                app.downloads.len()
+            ),
+            Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+        ));
+
+    if app.downloads.is_empty() {
+        let empty = vec![
+            Line::from(""),
+            Line::from(Span::styled(
+                "  No active or queued downloads.",
+                Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+            )),
+            Line::from(""),
+            Line::from("  Live monitoring sources:"),
+            Line::from(Span::styled(
+                "  • Standalone CDN: $XDG_RUNTIME_DIR/depot_dl_* & staging/*",
+                Style::default().fg(CYAN),
+            )),
+            Line::from(Span::styled(
+                "  • Steam ACF: appmanifest_*.acf (StateFlags / BytesDownloaded)",
+                Style::default().fg(CYAN),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(
+                "  Press [2] Store to search & install a game natively.",
+                Style::default().fg(DIM),
+            )),
+        ];
+        frame.render_widget(
+            Paragraph::new(empty)
+                .block(list_block)
+                .wrap(Wrap { trim: false }),
+            cols[0],
+        );
+    } else {
+        let inner_w = cols[0].width.saturating_sub(4) as usize;
+        let items: Vec<ListItem> = app
+            .downloads
+            .iter()
+            .map(|t| {
+                let st_color = download_state_color(t.state);
+                let pct_tag = format!(" {:>3}% ", t.percent);
+                let eng_tag = format!(" [{}]", t.engine.label());
+                let badge = t.state.short_badge();
+                let max_title =
+                    inner_w.saturating_sub(badge.len() + pct_tag.len() + eng_tag.len() + 2);
+                ListItem::new(Line::from(vec![
+                    Span::styled(
+                        format!("{badge} "),
+                        Style::default().fg(st_color).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(pct_tag, Style::default().fg(CYAN)),
+                    Span::raw(truncate_middle(&t.title, max_title)),
+                    Span::styled(eng_tag, Style::default().fg(DIM)),
+                ]))
+            })
+            .collect();
+
+        let mut state = ListState::default();
+        state.select(Some(app.selected_download));
+        let list = List::new(items)
+            .block(list_block)
+            .highlight_style(Style::default().bg(BG_SEL).add_modifier(Modifier::BOLD))
+            .highlight_symbol("▶ ");
+        frame.render_stateful_widget(list, cols[0], &mut state);
+    }
+
+    let right = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(7),
+            Constraint::Length(3),
+            Constraint::Min(6),
+        ])
+        .split(cols[1]);
+
+    let detail_block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(BORDER_DIM))
+        .title(Span::styled(
+            " Download Details ",
+            Style::default().fg(ACCENT),
+        ));
+
+    let Some(task) = app.current_download() else {
+        frame.render_widget(
+            Paragraph::new("Select a download task to inspect progress, Gauge, and log tail.")
+                .style(Style::default().fg(DIM))
+                .block(detail_block),
+            right[0],
+        );
+        let idle_gauge = Gauge::default()
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(BORDER_DIM))
+                    .title(Span::styled(" Progress ", Style::default().fg(ACCENT))),
+            )
+            .gauge_style(Style::default().fg(DIM))
+            .percent(0)
+            .label("0% (Idle)");
+        frame.render_widget(idle_gauge, right[1]);
+        frame.render_widget(
+            Paragraph::new("No download log output yet.")
+                .style(Style::default().fg(DIM))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(BORDER_DIM))
+                        .title(Span::styled(
+                            " Download Log Tail (last 10) ",
+                            Style::default().fg(ACCENT),
+                        )),
+                ),
+            right[2],
+        );
+        return;
+    };
+
+    let val_w = right[0].width.saturating_sub(14) as usize;
+    let st_color = download_state_color(task.state);
+    let pid_text = task
+        .pid
+        .map(|p| format!("PID {p}"))
+        .unwrap_or_else(|| "Steam ACF".to_string());
+    let detail_lines = vec![
+        Line::from(vec![
+            Span::styled("Title  : ", Style::default().fg(CYAN)),
+            Span::styled(
+                truncate_middle(&task.title, val_w),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!(" ({})", task.appid), Style::default().fg(DIM)),
+        ]),
+        Line::from(vec![
+            Span::styled("Status : ", Style::default().fg(CYAN)),
+            Span::styled(
+                task.state.label(),
+                Style::default().fg(st_color).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(format!("  [{}] ({pid_text})", task.engine.label())),
+        ]),
+        Line::from(vec![
+            Span::styled("Transfer: ", Style::default().fg(CYAN)),
+            Span::raw(&task.bytes_info),
+        ]),
+        Line::from(vec![
+            Span::styled("Target : ", Style::default().fg(CYAN)),
+            Span::styled(
+                truncate_middle(&task.target_dir, val_w),
+                Style::default().fg(DIM),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("Controls: ", Style::default().fg(ACCENT)),
+            Span::raw(if task.engine == DownloadEngine::Standalone {
+                "[p] Pause/Resume (SIGSTOP/CONT)  [x] Cancel & Clean staging"
+            } else {
+                "Steam ACF telemetry only (read-only)"
+            }),
+        ]),
+    ];
+    frame.render_widget(Paragraph::new(detail_lines).block(detail_block), right[0]);
+
+    let gauge = Gauge::default()
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(st_color))
+                .title(Span::styled(
+                    format!(" Live Progress ({}) ", task.state.label()),
+                    Style::default().fg(st_color).add_modifier(Modifier::BOLD),
+                )),
+        )
+        .gauge_style(
+            Style::default()
+                .fg(st_color)
+                .bg(BG_SEL)
+                .add_modifier(Modifier::BOLD),
+        )
+        .percent(task.percent)
+        .label(format!(
+            "{}%  {}  [{}]",
+            task.percent,
+            task.bytes_info,
+            task.state.label()
+        ));
+    frame.render_widget(gauge, right[1]);
+
+    let log_block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(BORDER_DIM))
+        .title(Span::styled(
+            format!(" Download Log Tail (last {}) ", task.log_tail.len()),
+            Style::default().fg(ACCENT),
+        ));
+    let log_w = right[2].width.saturating_sub(2) as usize;
+    let log_lines: Vec<Line> = if task.log_tail.is_empty() {
+        vec![Line::from(Span::styled(
+            task.log_path
+                .as_ref()
+                .map(|p| format!("Waiting for output in {}", p.display()))
+                .unwrap_or_else(|| "Steam ACF task has no standalone download.log.".to_string()),
+            Style::default().fg(DIM),
+        ))]
+    } else {
+        task.log_tail
+            .iter()
+            .map(|l| Line::from(truncate_middle(l, log_w)))
+            .collect()
+    };
+    frame.render_widget(Paragraph::new(log_lines).block(log_block), right[2]);
+}
+
 fn render_live_hud(frame: &mut Frame, app: &mut App, area: Rect) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -658,6 +901,8 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
         " Type to filter │ Backspace Delete │ Enter Apply │ Esc Clear Filter "
     } else if app.tab == ActiveTab::Library {
         " ↑↓/jk Move │ Enter Run/HUD │ Tab Pane │ / Filter │ t Store │ h LiveHUD │ Space Actions │ ? Help │ q Quit "
+    } else if app.tab == ActiveTab::Downloads {
+        " ↑↓/jk Select │ p Pause/Resume │ x Cancel & Clean │ r Refresh │ 1-6 Tab │ ? Help │ q Quit "
     } else if app.tab == ActiveTab::LiveHud {
         " ↑↓/PgUp/PgDn Scroll │ f Follow │ p Pause │ x Stop │ K Kill │ [ ] Switch │ 1-6 Tab │ ? Help │ q Quit "
     } else {
@@ -742,6 +987,9 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         )),
         Line::from(
             "  1 - 6          Switch top tabs (Library, Store, Downloads, Live HUD, Settings, System)",
+        ),
+        Line::from(
+            "  Tab 3 (DL)     p Pause/Resume standalone download │ x Cancel & clean staging",
         ),
         Line::from("  h              Jump directly to Live Process HUD & auto-tailing log"),
         Line::from("  Tab            Toggle focus between Game List and Quick Actions"),

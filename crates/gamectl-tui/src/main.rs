@@ -1,5 +1,6 @@
 mod app;
 mod data;
+mod downloads;
 mod ui;
 
 use std::io::{self, Write};
@@ -192,6 +193,9 @@ fn run_loop(
 
         if Instant::now() >= next_tick {
             app.tick_live_hud();
+            if app.tab == ActiveTab::Downloads {
+                app.tick_downloads();
+            }
             next_tick = Instant::now() + TICK_INTERVAL;
             dirty = true;
         }
@@ -315,6 +319,12 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             if app.follow_log {
                 app.snap_log_to_bottom();
             }
+        }
+        KeyCode::Char('p') if app.tab == ActiveTab::Downloads => {
+            app.toggle_pause_selected_download();
+        }
+        KeyCode::Char('x') if app.tab == ActiveTab::Downloads => {
+            app.cancel_selected_download();
         }
         KeyCode::Char('p') if app.tab == ActiveTab::LiveHud => {
             app.toggle_pause_active_process();

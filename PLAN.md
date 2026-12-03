@@ -23,7 +23,7 @@
 # WORK PACKET 46: NATIVE RATATUI COCKPIT COMPLETION & FAST RUST SCANNER
 
 - **Track**: UX / Performance / Distribution Parity (WP46)
-- **Status**: IN PROGRESS [3/6 PACKETS DONE — 3 PACKETS PENDING]
+- **Status**: IN PROGRESS [4/6 PACKETS DONE — 2 PACKETS PENDING]
 - **Target Files**:
   - **Rust (`crates/gamectl-core/`, `crates/gamectl-tui/`)**: scanner JSON/TSV di `gamectl-core`, native tabs (`Store`, `Downloads`, `System`, `Settings`) + mouse capture di `gamectl-tui`.
   - **Bash, Packaging & CI**: `src/steam/20_discovery.sh`, `completions/gamectl.bash`, `packaging/arch/PKGBUILD`, `packaging/aur-git/PKGBUILD`, `packaging/debian/build-deb.sh`, `flake.nix`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `tests/test_cli.sh`.
@@ -41,7 +41,8 @@
 - **Definition of Done (DoD)**:
   - Cold scan library turun dari `>1.5s` menjadi `<100ms` dan seluruh test scanner (`test_tui_safety.py`, `test_cli.sh`) lulus Exit 0.
 
-### [ ] Packet 46-2: Native Tab `3 Downloads` (Live `Gauge` Progress + Controls)
+### [x] Packet 46-2: Native Tab `3 Downloads` (Live `Gauge` Progress + Controls)
+- **Status**: DONE — `crates/gamectl-tui/src/downloads.rs` membaca langsung `$XDG_RUNTIME_DIR/{depot_dl_*,staging/*}` (`status.info` + tail 10 baris `download.log` + deteksi `PAUSED`/`STALLED`) dan Steam `appmanifest_*.acf`; `ui.rs` merender split-pane daftar download + Ratatui `Gauge` real-time; `app.rs`/`main.rs` menambahkan kontrol native `p` (`SIGSTOP`/`SIGCONT`) dan `x` (`SIGTERM` + cleanup aman dalam `runtime_dir`). Terverifikasi: `cargo test` (`10/10` tui), `unittest 45/45` (termasuk real-PTY `test_gamectl_tui_native_downloads_tab_gauge_pause_and_cancel`), `test_remediation.sh 68/68`, `test_cli.sh 148/148`, `check_loc_budget.sh`.
 - **Masalah**: Tab `3 Downloads` saat ini masih memanggil `gamectl downloads` (keluar ke `fzf`).
 - **Langkah Teknis**:
   1. Baca langsung `$XDG_RUNTIME_DIR/staging/*/{status.info,download.log}` dan Steam `appmanifest_*.acf` (`StateFlags`, `BytesDownloaded`, `BytesToDownload`) di `crates/gamectl-tui/src/data.rs` tiap tick `250ms`.

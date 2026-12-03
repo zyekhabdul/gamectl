@@ -9,6 +9,7 @@ use crate::data::{
     load_active_processes, load_games, load_system_summary, read_log_tail_incremental,
     resolve_gamectl_bin, run_live_command,
 };
+use crate::downloads::{DownloadTask, cancel_download, load_download_tasks, toggle_pause_download};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
@@ -112,6 +113,8 @@ pub struct App {
     pub focus: LibraryFocus,
     pub overlay: Overlay,
     pub games: Vec<GameEntry>,
+    pub downloads: Vec<DownloadTask>,
+    pub selected_download: usize,
     pub active_processes: Vec<ActiveProcess>,
     pub selected_process: usize,
     pub watched_log_path: String,
@@ -149,6 +152,8 @@ impl App {
             focus: LibraryFocus::GameList,
             overlay: Overlay::None,
             games: Vec::new(),
+            downloads: Vec::new(),
+            selected_download: 0,
             active_processes,
             selected_process: 0,
             watched_log_path: String::new(),
@@ -355,8 +360,54 @@ impl App {
         }
     }
 
+    pub fn tick_downloads(&mut self) {
+        self.downloads = load_download_tasks();
+        if self.selected_download >= self.downloads.len() {
+            self.selected_download = self.downloads.len().saturating_sub(1);
+        }
+    }
+
+    pub fn current_download(&self) -> Option<&DownloadTask> {
+        self.downloads.get(self.selected_download)
+    }
+
+    pub fn toggle_pause_selected_download(&mut self) {
+        let Some(task) = self.downloads.get(self.selected_download).cloned() else {
+            self.status_msg = "No download selected".to_string();
+            return;
+        };
+        match toggle_pause_download(&task) {
+            Ok(msg) => {
+                self.status_msg = msg;
+                self.tick_downloads();
+            }
+            Err(err) => {
+                self.status_msg = err;
+            }
+        }
+    }
+
+    pub fn cancel_selected_download(&mut self) {
+        let Some(task) = self.downloads.get(self.selected_download).cloned() else {
+            self.status_msg = "No download selected".to_string();
+            return;
+        };
+        match cancel_download(&task) {
+            Ok(msg) => {
+                self.status_msg = msg;
+                self.tick_downloads();
+            }
+            Err(err) => {
+                self.status_msg = err;
+            }
+        }
+    }
+
     pub fn refresh(&mut self) {
         self.system = load_system_summary();
+        if self.tab == ActiveTab::Downloads {
+            self.tick_downloads();
+        }
         self.loading = true;
         self.status_msg = "Scanning library...".to_string();
         self.refresh_seq = self.refresh_seq.wrapping_add(1);
@@ -460,6 +511,11 @@ impl App {
                     }
                 }
             },
+            ActiveTab::Downloads => {
+                if self.selected_download > 0 {
+                    self.selected_download -= 1;
+                }
+            }
             ActiveTab::LiveHud => {
                 self.follow_log = false;
                 self.log_scroll = self.log_scroll.saturating_sub(1);
@@ -489,6 +545,11 @@ impl App {
                     }
                 }
             },
+            ActiveTab::Downloads => {
+                if self.selected_download + 1 < self.downloads.len() {
+                    self.selected_download += 1;
+                }
+            }
             ActiveTab::LiveHud => {
                 let max_top = self
                     .log_lines
@@ -535,6 +596,9 @@ impl App {
         self.selected_tab_item = 0;
         self.filter_active = false;
         self.overlay = Overlay::None;
+        if tab == ActiveTab::Downloads {
+            self.tick_downloads();
+        }
     }
 
     pub fn trigger_game_action(&mut self, kind: &ActionKind) {
@@ -675,7 +739,7 @@ impl App {
 
     pub fn tab_menu_items(&self) -> Vec<TabMenuItem> {
         match self.tab {
-            ActiveTab::Library | ActiveTab::LiveHud => Vec::new(),
+            ActiveTab::Library | ActiveTab::Downloads | ActiveTab::LiveHud => Vec::new(),
             ActiveTab::Store => vec![
                 TabMenuItem {
                     category: "SEARCH",
@@ -713,13 +777,6 @@ impl App {
                     pause_after: true,
                 },
             ],
-            ActiveTab::Downloads => vec![TabMenuItem {
-                category: "MONITOR",
-                label: "Interactive Download Monitor",
-                description: "Inspect active standalone CDN & Steam ACF downloads",
-                args: vec!["downloads".into()],
-                pause_after: false,
-            }],
             ActiveTab::Settings => vec![
                 TabMenuItem {
                     category: "CONFIG",

@@ -148,7 +148,7 @@ fn current_uid() -> String {
     "1000".to_string()
 }
 
-fn runtime_dir() -> PathBuf {
+pub(crate) fn runtime_dir() -> PathBuf {
     if let Ok(xdg) = env::var("XDG_RUNTIME_DIR")
         && !xdg.is_empty()
     {
@@ -157,7 +157,7 @@ fn runtime_dir() -> PathBuf {
     PathBuf::from(format!("/tmp/gamectl-{}", current_uid()))
 }
 
-fn is_pid_stopped_in_proc(pid: u32) -> bool {
+pub(crate) fn is_pid_stopped_in_proc(pid: u32) -> bool {
     let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
         return false;
     };
