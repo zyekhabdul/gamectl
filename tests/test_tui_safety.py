@@ -137,6 +137,161 @@ library_menu
         self.assertIn("[ERROR]", result.stderr)
         self.assertNotIn("/wrong/path", (runtime / "scancache.tab").read_text())
 
+    def test_rust_scanner_parity_and_speed(self):
+        env = dict(
+            self.env,
+            XDG_CONFIG_HOME=str(self.base / "config"),
+            XDG_DATA_HOME=str(self.base / "data"),
+            STEAM_ROOT="",
+        )
+        steam_main = self.base / ".local/share/Steam/steamapps"
+        steam_extra = self.base / "extra_steam"
+        steam_extra_apps = steam_extra / "steamapps"
+        (steam_main / "common/Terraria").mkdir(parents=True)
+        (steam_main / "common/Proton 9.0").mkdir(parents=True)
+        (steam_extra_apps / "common/Celeste").mkdir(parents=True)
+        (steam_main / "common/Terraria/Terraria.exe").write_bytes(b"MZ")
+        proton_bin = steam_main / "common/Proton 9.0/proton"
+        proton_bin.write_text("#!/bin/sh\n")
+        proton_bin.chmod(0o755)
+        (steam_extra_apps / "common/Celeste/Celeste.exe").write_bytes(b"MZ")
+        (steam_main / "libraryfolders.vdf").write_text(
+            f'"libraryfolders"\n{{\n\t"1"\n\t{{\n\t\t"path"\t\t"{steam_extra}"\n\t}}\n}}\n'
+        )
+        (steam_main / "appmanifest_105600.acf").write_text(
+            '"AppState"\n{\n\t"appid"\t"105600"\n\t"name"\t"Terraria"\n\t"installdir"\t"Terraria"\n}\n'
+        )
+        (steam_main / "appmanifest_1493710.acf").write_text(
+            '"AppState"\n{\n\t"appid"\t"1493710"\n\t"name"\t"Proton 9.0"\n\t"installdir"\t"Proton 9.0"\n}\n'
+        )
+        (steam_extra_apps / "appmanifest_504230.acf").write_text(
+            '"AppState"\n{\n\t"appid"\t"504230"\n\t"name"\t"Celeste"\n\t"installdir"\t"Celeste"\n}\n'
+        )
+
+        games = self.base / "Games"
+        games.mkdir(parents=True)
+        (games / "TerrariaLink").symlink_to(steam_main / "common/Terraria")
+        dup_celeste = games / "CelesteDup"
+        dup_celeste.mkdir()
+        (dup_celeste / "Celeste.exe").write_bytes(b"MZ")
+        (dup_celeste / "steam_appid.txt").write_text("504230\n")
+
+        standalone = games / "Player's 測試 \\t game"
+        (standalone / "steam_settings").mkdir(parents=True)
+        (standalone / "game.exe").write_bytes(b"MZ")
+        (games / "bad\ttab").mkdir()
+        (games / "bad\ttab/game.exe").write_bytes(b"MZ")
+        bad_meta = games / "BadMeta"
+        bad_meta.mkdir()
+        (bad_meta / "game.exe").write_bytes(b"MZ")
+        (bad_meta / ".gamectl_title").write_text("bad\nmetadata\n")
+
+        gog_dir = self.base / "GOG Games/HollowKnight"
+        gog_dir.mkdir(parents=True)
+        (gog_dir / "hollow.exe").write_bytes(b"MZ")
+        (gog_dir / "goggame-142050.info").write_text(
+            json.dumps({"gameId": "142050", "name": "Hollow Knight"})
+        )
+
+        epic_dir = self.base / "epic_hades"
+        epic_dir.mkdir()
+        (epic_dir / "Hades.exe").write_bytes(b"MZ")
+        epic_json = self.base / "epic_installed.json"
+        epic_json.write_text(json.dumps({
+            "Hades": {
+                "app_name": "Hades",
+                "title": "Hades",
+                "install_path": str(epic_dir),
+                "executable": "Hades.exe",
+            }
+        }))
+        env["GAMECTL_EPIC_INSTALLED_FILE"] = str(epic_json)
+
+        nile_dir = self.base / "nile_cfg"
+        nile_dir.mkdir()
+        amazon_dir = self.base / "amazon_test"
+        amazon_dir.mkdir()
+        (amazon_dir / "game.exe").write_bytes(b"MZ")
+        (nile_dir / "installed.json").write_text(json.dumps([{
+            "id": "amzn_1",
+            "path": str(amazon_dir),
+            "product": {"title": "Amazon Test"},
+        }]))
+        env["NILE_CONFIG_PATH"] = str(nile_dir)
+
+        core_bin = ROOT / "bin/gamectl-core"
+        t0 = time.monotonic()
+        rust_res = subprocess.run(
+            [str(core_bin), "scan", "--tsv"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        rust_elapsed = time.monotonic() - t0
+        self.assertEqual(rust_res.returncode, 0, rust_res.stderr)
+        self.assertLess(rust_elapsed, 0.5, f"Rust cold scan too slow: {rust_elapsed:.3f}s")
+        self.assertIn("[ERROR]", rust_res.stderr)
+
+        bash_res = subprocess.run(
+            ["bash", "-c", 'source "$TEST_ROOT/bin/gamectl"\nscan_installed_games --refresh'],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(bash_res.returncode, 0, bash_res.stderr)
+
+        def normalize_rows(raw):
+            rows = set()
+            for line in raw.splitlines():
+                if not line.strip():
+                    continue
+                cols = line.split("\t")
+                self.assertEqual(len(cols), 6, cols)
+                rows.add((
+                    cols[0].strip(),
+                    cols[1].strip(),
+                    cols[2].strip().strip("[] "),
+                    cols[3].strip(),
+                    cols[4].strip(),
+                    cols[5].strip(),
+                ))
+            return rows
+
+        rust_rows = normalize_rows(rust_res.stdout)
+        bash_rows = normalize_rows(bash_res.stdout)
+        self.assertEqual(len(rust_rows), 6, rust_rows)
+        self.assertEqual(rust_rows, bash_rows)
+
+        json_res = subprocess.run(
+            [str(core_bin), "scan", "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(json_res.returncode, 0, json_res.stderr)
+        json_items = json.loads(json_res.stdout)
+        self.assertEqual(len(json_items), 6)
+        json_rows = {
+            (i["appid"], i["title"], i["status"], i["dir"], i["bin"], i["store"])
+            for i in json_items
+        }
+        self.assertEqual(json_rows, rust_rows)
+
+        steam_res = subprocess.run(
+            [str(core_bin), "scan", "--store", "STEAM", "--tsv"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(steam_res.returncode, 0, steam_res.stderr)
+        steam_rows = normalize_rows(steam_res.stdout)
+        self.assertEqual({r[0] for r in steam_rows}, {"105600", "504230"})
+        self.assertTrue(all(r[5] == "STEAM" for r in steam_rows))
+
     def test_nested_fzf_failure_reaches_dashboard(self):
         self.scripted_fzf([(0, "\n5\tSettings\n"), (2, "")])
         rc, output = self.run_pty([ROOT / "bin/gamectl", "--legacy-tui"])
