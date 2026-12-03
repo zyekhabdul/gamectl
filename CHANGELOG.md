@@ -4,6 +4,22 @@ All notable changes to `gamectl` are documented in this file according to [Keep 
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Native Ratatui 6-Tab Cockpit (`crates/gamectl-tui/`, `bin/gamectl-tui`)**: Multi-pane TUI with `EnableMouseCapture` click/scroll navigation across Library, Store (`[Search] [Freebies] [Owned]` async + install dispatch), Downloads (live `Gauge` + `p` `SIGSTOP`/`SIGCONT` + `x` cancel), Live HUD (`250ms` auto-tail), Settings (1-key readiness provisioning + inline persona/wrappers/libraries editing), and System (`gamectl.log` auto-tail + `gamectl doctor`). Default interactive UI when built, with `--legacy-tui` fallback to `fzf`.
+- **Fast Native Library Scanner (`gamectl-core scan --tsv|--json`)**: Modularized `gamectl-core` CLI and added cross-library scanning (`~/Games`, `~/.config/gamectl/libraries`, Steam VDF/ACF, GOG, Epic, Amazon) with symlink deduplication and control-character validation.
+- **Native Rust GOG Galaxy Engine (`gamectl-core gog`, `src/stores/20_store_gog.sh`)**: Added OAuth2 auth (`0o600` atomic session + `gogdl` fallback), pure-Rust RFC 1321 MD5 chunk verification, Galaxy v2 zlib manifest downloader for Windows/macOS, Linux `.sh` installer handoff, public `catalog.gog.com/v1/catalog` search, `gog list`, and `gog free` giveaway radar.
+- **Multi-Store Hub, Freebies Automation & Heroic Session Import**: Added `gamectl store-hub` (`Ctrl-A`), Store-Aware Action Palette, Heroic Epic/GOG session discovery/import, clipboard/browser OAuth capture, loopback redirect override, and Epic/GOG `claim`, `autoclaim`, `watch`, and systemd `schedule` commands.
+- **Live Process Control, In-Prefix Trainers & Layer 8 `ptrace` Probe (`src/runners/55_live_control.sh`)**: Added `gamectl live <pause|resume|toggle-pause|stop|kill|status|attach>` (with child-PID resolution), `gamectl trainer` (`.trainers/`, snapshot & anti-cheat guarded), `scanmem`/`pince`/`ceserver` tool bridge, and `yama/ptrace_scope` diagnostics in `doctor`.
+- **Packaging & CI Parity for `gamectl-tui`**: Integrated `gamectl-tui` across CI, multi-arch release assets, `install.sh`, Debian `.deb`, Arch/AUR `PKGBUILD`, `flake.nix`, and `completions/gamectl.bash` (including `live stop|kill`, `store-hub`, and `--legacy-tui`).
+
+### Fixed
+- Probed `fzf --help` for `--wrap[=MODE]` vs `--wrap` inside `tui_modal_notice()` (with `_is_shebang_script` guard so stateful test stubs keep single-invocation exit propagation) to fix `fzf < 0.68` exit code `2` crashes on Ubuntu/LTS hosts.
+- Replaced symlinked `sleep` in `test_steam_active_guardrail` with a direct-shebang executable script to eliminate `uutils-coreutils` `argv[0]` abort failures on `ubuntu-latest`.
+- Synchronized `gamectl live <...|stop|kill|...>` usage text in `src/core/05_cli_help.sh` with `completions/gamectl.bash` and `55_live_control.sh`.
+- Fixed caught `SIGINT` handling in `tui_exec_interactive`, Epic percent-encoded `redirectUrl`/JSON auth parsing, GOG chunk hash normalization, and `--no-hud` bypass cleanup in `50_launcher.sh`.
+
 ## [1.6.0] - 2026-11-30
 
 ### Added
