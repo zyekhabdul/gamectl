@@ -4,7 +4,13 @@ mod ui;
 
 use std::io::{self, Write};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc,
+    mpsc::{self, RecvTimeoutError},
+};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
@@ -14,7 +20,65 @@ use crossterm::terminal::{
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
-use app::{ActiveTab, App, LibraryFocus, Overlay, PendingCli};
+use app::{ActiveTab, App, AppEvent, LibraryFocus, Overlay, PendingCli};
+
+struct InputReader {
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl InputReader {
+    fn start(tx: mpsc::Sender<AppEvent>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let handle = thread::spawn(move || {
+            while !stop_flag.load(Ordering::Acquire) {
+                match event::poll(Duration::from_millis(25)) {
+                    Ok(true) => match event::read() {
+                        Ok(ev) => {
+                            if tx.send(AppEvent::Input(ev)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    },
+                    Ok(false) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    /// Stop the stdin reader before handing the TTY to an external subprocess.
+    fn stop_and_join(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for InputReader {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+fn dispatch_event(app: &mut App, ev: AppEvent) -> bool {
+    match ev {
+        AppEvent::Input(Event::Key(key)) if key.kind == KeyEventKind::Press => {
+            handle_key(app, key);
+            true
+        }
+        AppEvent::Input(Event::Resize(_, _)) => true,
+        AppEvent::Input(_) => false,
+        AppEvent::GamesLoaded { seq, result } => app.apply_games_loaded(seq, result),
+    }
+}
 
 fn parse_initial_tab() -> Option<ActiveTab> {
     let mut args = std::env::args().skip(1);
@@ -42,7 +106,8 @@ fn parse_initial_tab() -> Option<ActiveTab> {
 }
 
 fn main() -> io::Result<()> {
-    let mut app = App::new();
+    let (tx, rx) = mpsc::channel::<AppEvent>();
+    let mut app = App::new(tx.clone());
     if let Some(tab) = parse_initial_tab() {
         if tab == ActiveTab::LiveHud {
             app.open_live_hud_for_pid(None);
@@ -57,7 +122,7 @@ fn main() -> io::Result<()> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let res = run_loop(&mut terminal, &mut app);
+    let res = run_loop(&mut terminal, &mut app, tx, rx);
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -69,15 +134,29 @@ fn main() -> io::Result<()> {
 fn run_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut App,
+    tx: mpsc::Sender<AppEvent>,
+    rx: mpsc::Receiver<AppEvent>,
 ) -> io::Result<()> {
+    const TICK_INTERVAL: Duration = Duration::from_millis(250);
+    let mut input = InputReader::start(tx.clone());
+    let mut next_tick = Instant::now() + TICK_INTERVAL;
+    let mut dirty = true;
+
     while !app.should_quit {
-        app.poll_refresh();
-        app.tick_live_hud();
-        terminal.draw(|f| ui::render(f, app))?;
+        if dirty {
+            terminal.draw(|f| ui::render(f, app))?;
+            dirty = false;
+        }
 
         if let Some(cmd) = app.pending_cli.take() {
             let open_hud = cmd.open_live_hud_after;
             let target_dir = cmd.target_dir.clone();
+            input.stop_and_join();
+            while let Ok(ev) = rx.try_recv() {
+                if let AppEvent::GamesLoaded { seq, result } = ev {
+                    let _ = app.apply_games_loaded(seq, result);
+                }
+            }
             let ok = run_external_cli(terminal, app, cmd)?;
             app.refresh();
             if ok && open_hud {
@@ -87,14 +166,34 @@ fn run_loop(
                     app.open_live_hud_for_pid(None);
                 }
             }
+            input = InputReader::start(tx.clone());
+            next_tick = Instant::now() + TICK_INTERVAL;
+            dirty = true;
             continue;
         }
 
-        if event::poll(Duration::from_millis(250))?
-            && let Event::Key(key) = event::read()?
-            && key.kind == KeyEventKind::Press
-        {
-            handle_key(app, key);
+        let timeout = next_tick.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(timeout) {
+            Ok(ev) => {
+                dirty |= dispatch_event(app, ev);
+                while !app.should_quit
+                    && let Ok(more) = rx.try_recv()
+                {
+                    dirty |= dispatch_event(app, more);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+
+        if app.should_quit {
+            break;
+        }
+
+        if Instant::now() >= next_tick {
+            app.tick_live_hud();
+            next_tick = Instant::now() + TICK_INTERVAL;
+            dirty = true;
         }
     }
     Ok(())

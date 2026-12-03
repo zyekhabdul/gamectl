@@ -1,6 +1,8 @@
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::Sender;
 use std::thread;
+
+use crossterm::event::Event;
 
 use crate::data::{
     ActionItem, ActionKind, ActiveProcess, GameEntry, SystemSummary, build_game_actions,
@@ -96,6 +98,14 @@ pub struct PendingCli {
 
 pub const STORE_FILTERS: [&str; 6] = ["ALL", "STEAM", "GOG", "EPIC", "AMAZON", "STANDALONE"];
 
+pub enum AppEvent {
+    Input(Event),
+    GamesLoaded {
+        seq: u64,
+        result: Result<Vec<GameEntry>, String>,
+    },
+}
+
 pub struct App {
     pub gamectl_bin: PathBuf,
     pub tab: ActiveTab,
@@ -122,14 +132,18 @@ pub struct App {
     pub loading: bool,
     pub should_quit: bool,
     pub pending_cli: Option<PendingCli>,
-    refresh_rx: Option<Receiver<Result<Vec<GameEntry>, String>>>,
+    event_tx: Sender<AppEvent>,
+    refresh_seq: u64,
 }
 
 impl App {
-    pub fn new() -> Self {
-        let gamectl_bin = resolve_gamectl_bin();
-        let active_processes = load_active_processes();
-        let mut app = Self {
+    fn base_state(
+        gamectl_bin: PathBuf,
+        active_processes: Vec<ActiveProcess>,
+        system: SystemSummary,
+        event_tx: Sender<AppEvent>,
+    ) -> Self {
+        Self {
             gamectl_bin,
             tab: ActiveTab::Library,
             focus: LibraryFocus::GameList,
@@ -144,7 +158,7 @@ impl App {
             log_scroll: 0,
             log_viewport_rows: 20,
             follow_log: true,
-            system: load_system_summary(),
+            system,
             selected_game: 0,
             selected_action: 0,
             selected_tab_item: 0,
@@ -155,8 +169,18 @@ impl App {
             loading: true,
             should_quit: false,
             pending_cli: None,
-            refresh_rx: None,
-        };
+            event_tx,
+            refresh_seq: 0,
+        }
+    }
+
+    pub fn new(event_tx: Sender<AppEvent>) -> Self {
+        let mut app = Self::base_state(
+            resolve_gamectl_bin(),
+            load_active_processes(),
+            load_system_summary(),
+            event_tx,
+        );
         app.tick_live_hud();
         app.refresh();
         app
@@ -335,37 +359,35 @@ impl App {
         self.system = load_system_summary();
         self.loading = true;
         self.status_msg = "Scanning library...".to_string();
+        self.refresh_seq = self.refresh_seq.wrapping_add(1);
+        let seq = self.refresh_seq;
+        let tx = self.event_tx.clone();
         let bin = self.gamectl_bin.clone();
-        let (tx, rx) = mpsc::channel();
-        self.refresh_rx = Some(rx);
         thread::spawn(move || {
-            let _ = tx.send(load_games(&bin));
+            let _ = tx.send(AppEvent::GamesLoaded {
+                seq,
+                result: load_games(&bin),
+            });
         });
     }
 
-    pub fn poll_refresh(&mut self) {
-        let Some(rx) = self.refresh_rx.as_ref() else {
-            return;
-        };
-        match rx.try_recv() {
-            Ok(Ok(list)) => {
+    pub fn apply_games_loaded(&mut self, seq: u64, result: Result<Vec<GameEntry>, String>) -> bool {
+        if seq != self.refresh_seq {
+            return false;
+        }
+        match result {
+            Ok(list) => {
                 self.games = list;
                 self.status_msg = format!("{} titles loaded", self.games.len());
                 self.loading = false;
-                self.refresh_rx = None;
                 self.clamp_selection();
             }
-            Ok(Err(err)) => {
+            Err(err) => {
                 self.status_msg = err;
                 self.loading = false;
-                self.refresh_rx = None;
-            }
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => {
-                self.loading = false;
-                self.refresh_rx = None;
             }
         }
+        true
     }
 
     pub fn active_store_filter(&self) -> &'static str {
@@ -766,5 +788,50 @@ impl App {
                 },
             ],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn sample_game(title: &str) -> GameEntry {
+        GameEntry {
+            appid: "123".to_string(),
+            title: title.to_string(),
+            status: "STANDALONE".to_string(),
+            dir: format!("/tmp/{title}"),
+            bin: "game.sh".to_string(),
+            store: "STANDALONE".to_string(),
+            is_windows: false,
+            has_saves: false,
+            snapshot_count: 0,
+            running_pid: None,
+        }
+    }
+
+    #[test]
+    fn apply_games_loaded_drops_stale_seq_and_applies_current_seq() {
+        let (tx, _rx) = mpsc::channel();
+        let mut app = App::base_state(
+            PathBuf::from("gamectl"),
+            Vec::new(),
+            SystemSummary::default(),
+            tx,
+        );
+        app.refresh_seq = 2;
+
+        // Stale sequence must be ignored without clearing loading state
+        assert!(!app.apply_games_loaded(1, Ok(vec![sample_game("OldTitle")])));
+        assert!(app.loading);
+        assert!(app.games.is_empty());
+
+        // Matching sequence applies result and clears loading
+        assert!(app.apply_games_loaded(2, Ok(vec![sample_game("FreshTitle")])));
+        assert!(!app.loading);
+        assert_eq!(app.games.len(), 1);
+        assert_eq!(app.games[0].title, "FreshTitle");
+        assert_eq!(app.status_msg, "1 titles loaded");
     }
 }
