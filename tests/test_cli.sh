@@ -678,12 +678,13 @@ test_steam_active_guardrail() {
     local t_tmp
     t_tmp=$(mktemp -d)
     ln -s "$(command -v sleep)" "$t_tmp/steam"
-    "$t_tmp/steam" 1 &
+    "$t_tmp/steam" 10 &
     local mock_pid=$!
     sleep 0.1
     local warn_out
     warn_out=$("$GAMECTL" check-steam "Unit Test Guard" 2>&1 || true)
     kill "$mock_pid" 2>/dev/null || true
+    wait "$mock_pid" 2>/dev/null || true
     rm -rf "$t_tmp"
     echo "$warn_out" | grep -q "Steam client is currently running" && \
     echo "$warn_out" | grep -q "Unit Test Guard"
