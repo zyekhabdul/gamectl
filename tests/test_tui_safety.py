@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import subprocess
 import shutil
@@ -555,6 +556,134 @@ game_controller_hud "$test_pid" "Player's 測試 $HOME" "$TEST_LOG" "$TEST_GAME"
                     rc, output = self.run_pty([ROOT / "bin/gamectl", *args])
                     self.assertEqual(rc, code, output.decode(errors="replace")[-2000:])
                     self.assertIn(b"[ERROR]", output)
+
+    def test_gamectl_tui_native_downloads_tab_gauge_pause_and_cancel(self):
+        runtime_dir = self.base / "runtime"
+        steamapps = self.base / ".local/share/Steam/steamapps"
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        steamapps.mkdir(parents=True, exist_ok=True)
+
+        child = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(lambda: child.poll() is None and (child.kill(), child.wait()))
+
+        stage_dir = runtime_dir / f"depot_dl_105600_{child.pid}"
+        stage_dir.mkdir(parents=True)
+        log_file = stage_dir / "download.log"
+        log_lines = [
+            "[DEPOT_START] Depot 105601 (100.0 MB)",
+            "[PROGRESS] Transferred: 42.5 MB",
+        ] + [f"line-{i:02d}" for i in range(1, 13)]
+        log_file.write_text("\n".join(log_lines) + "\n")
+        (stage_dir / "status.info").write_text(
+            f"APPID=105600\nTITLE=Terraria Standalone\nTARGET_DIR={self.base / 'Games/Terraria'}\n"
+            f"PID={child.pid}\nLOG_FILE={log_file}\nSTATUS=DOWNLOADING\n"
+        )
+        (steamapps / "appmanifest_413150.acf").write_text(
+            '"AppState"\n{\n'
+            '\t"appid"\t\t"413150"\n'
+            '\t"name"\t\t"Stardew Valley"\n'
+            '\t"StateFlags"\t\t"1024"\n'
+            '\t"BytesDownloaded"\t\t"524288000"\n'
+            '\t"BytesToDownload"\t\t"1048576000"\n'
+            '\t"installdir"\t\t"Stardew Valley"\n'
+            '}\n'
+        )
+
+        env = {k: v for k, v in self.env.items() if not k.startswith("GAMECTL_")}
+        master, slave = pty.openpty()
+        proc = None
+        output = bytearray()
+        try:
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+            proc = subprocess.Popen(
+                [str(ROOT / "bin/gamectl-tui"), "--tab", "downloads"],
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                env=env,
+                close_fds=True,
+                start_new_session=True,
+            )
+            os.close(slave)
+
+            def read_until(needle: bytes, timeout: float = 4.0) -> bytes:
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    if needle in output:
+                        return bytes(output)
+                    r, _, _ = select.select([master], [], [], 0.05)
+                    if r:
+                        try:
+                            chunk = os.read(master, 65536)
+                            if chunk:
+                                output.extend(chunk)
+                        except OSError:
+                            break
+                return bytes(output)
+
+            def proc_state(pid: int) -> str:
+                try:
+                    stat = Path(f"/proc/{pid}/stat").read_text()
+                except FileNotFoundError:
+                    return ""
+                idx = stat.rfind(") ")
+                return stat[idx + 2] if idx != -1 and idx + 2 < len(stat) else ""
+
+            rendered = read_until(b"line-12")
+            clean_rendered = re.sub(rb"\x1b\[[0-9;]*m", b"", rendered)
+            for expected in (
+                b"Terraria Standalone",
+                b"42%  42.50 MB / 100.00 MB  [RUNNING]",
+                b"line-12",
+                b"Stardew",
+                b"50%",
+            ):
+                self.assertIn(expected, clean_rendered, rendered.decode(errors="replace")[-3000:])
+            self.assertNotIn(b"line-01", clean_rendered, "Expected last 10 log lines only")
+
+            # Pause standalone download via 'p' -> SIGSTOP
+            output.clear()
+            os.write(master, b"p")
+            paused_ok = False
+            for _ in range(40):
+                if proc_state(child.pid) in ("T", "t"):
+                    paused_ok = True
+                    break
+                time.sleep(0.05)
+            self.assertTrue(paused_ok, f"Expected SIGSTOP state T, got {proc_state(child.pid)!r}")
+            paused_ui = read_until(b"PAUSED")
+            self.assertIn(b"PAUSED", paused_ui, paused_ui.decode(errors="replace")[-2000:])
+
+            # Resume via 'p' -> SIGCONT
+            os.write(master, b"p")
+            resumed_ok = False
+            for _ in range(40):
+                st = proc_state(child.pid)
+                if st and st not in ("T", "t"):
+                    resumed_ok = True
+                    break
+                time.sleep(0.05)
+            self.assertTrue(resumed_ok, f"Expected SIGCONT resume, got {proc_state(child.pid)!r}")
+
+            # Cancel & cleanup via 'x' -> SIGTERM + staging dir removed
+            os.write(master, b"x")
+            child.wait(timeout=3.0)
+            cleaned = False
+            for _ in range(40):
+                if not stage_dir.exists():
+                    cleaned = True
+                    break
+                time.sleep(0.05)
+            self.assertTrue(cleaned, f"Expected staging dir {stage_dir} to be removed")
+
+            os.write(master, b"q")
+            rc = proc.wait(timeout=3.0)
+            self.assertEqual(rc, 0, bytes(output).decode(errors="replace")[-2000:])
+        finally:
+            if proc is not None and proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+            os.close(master)
 
 
 if __name__ == "__main__":
